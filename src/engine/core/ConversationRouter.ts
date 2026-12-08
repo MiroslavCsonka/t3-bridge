@@ -65,6 +65,7 @@ export type ConversationRouterOptions = Omit<
     first?: FirstMessage,
   ) => Promise<{ threadId: string; title: string }>;
   readonly settleThread: (threadId: string) => Promise<void>;
+  readonly labelThread: (threadId: string) => Promise<void>;
   readonly settleAfterMs: number | null;
 };
 
@@ -355,6 +356,9 @@ export class ConversationRouter {
     this.remember(ref, key);
     await this.saveNow();
     await this.open(key, this.state.conversations[key]!.conversation).ready;
+    await this.options
+      .labelThread(threadId)
+      .catch((error: unknown) => this.options.log.warn(`[${this.bot.name}] labelling T3 thread ${threadId} failed`, error));
     if (slackThreadTs === undefined)
       void adapter.setThreadTitle?.(conversation, title).catch(() => {});
     this.options.log.info(
