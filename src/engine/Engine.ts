@@ -73,6 +73,7 @@ export interface BotInput {
   readonly enabled?: boolean;
   readonly conversationMode?: ConversationMode;
   readonly settleAfterDays?: number;
+  readonly threadTitlePrefix?: string;
   readonly announceChannels?: ReadonlyArray<string>;
   readonly reactionCategories?: Readonly<Record<string, ReadonlyArray<string>>> | null;
   /** Send the instructions to the thread now, for a thread that was not created by the bridge. */
@@ -356,6 +357,7 @@ export class Engine {
       ...(input.platform === "slack" ? { manifestVersion: MANIFEST_VERSION } : {}),
       ...(input.conversationMode === undefined ? {} : { conversationMode: modeOf(input.conversationMode) }),
       ...(input.settleAfterDays === undefined ? {} : { settleAfterDays: daysOf(input.settleAfterDays) }),
+      ...(input.threadTitlePrefix === undefined ? {} : { threadTitlePrefix: input.threadTitlePrefix.trim() }),
       ...(input.announceChannels === undefined ? {} : { announceChannels: channelsOf(input.announceChannels) }),
       ...categoriesPatch(input.reactionCategories),
       createdAt: new Date().toISOString(),
@@ -385,6 +387,7 @@ export class Engine {
       ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
       ...(patch.conversationMode === undefined ? {} : { conversationMode: modeOf(patch.conversationMode) }),
       ...(patch.settleAfterDays === undefined ? {} : { settleAfterDays: daysOf(patch.settleAfterDays) }),
+      ...(patch.threadTitlePrefix === undefined ? {} : { threadTitlePrefix: patch.threadTitlePrefix.trim() }),
       ...(patch.announceChannels === undefined ? {} : { announceChannels: channelsOf(patch.announceChannels) }),
     };
     if (patch.reactionCategories !== undefined) {
@@ -403,7 +406,24 @@ export class Engine {
   }
 
   async createConversationThread(botId: string, title: string, first?: FirstMessage) {
-    return this.createLikeBotThread(botId, title, false, first);
+    const prefix = this.botConfig(botId).threadTitlePrefix;
+    return this.createLikeBotThread(botId, withTitlePrefix(prefix, title), false, first);
+  }
+
+  private async labelSlackThread(botId: string, threadId: string) {
+    const prefix = this.config.get().bots.find((bot) => bot.id === botId)?.threadTitlePrefix;
+    if (!prefix) return;
+    const shell = await this.t3.getShell();
+    const thread = shell.threads.find((candidate) => candidate.id === threadId);
+    if (thread === undefined) return;
+    const title = withTitlePrefix(prefix, thread.title);
+    if (title === thread.title) return;
+    await this.t3.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(Crypto.randomUUID()),
+      threadId: ThreadId.make(threadId),
+      title,
+    });
   }
 
   private async createLikeBotThread(
@@ -723,6 +743,7 @@ export class Engine {
             ...shared,
             openThread: (title, first) => this.createConversationThread(bot.id, title, first),
             settleThread: (threadId) => this.settleThread(threadId),
+            labelThread: (threadId) => this.labelSlackThread(bot.id, threadId),
             settleAfterMs: settleAfterDays > 0 ? settleAfterDays * 24 * 60 * 60_000 : null,
           })
         : new BotRuntime({
@@ -816,6 +837,10 @@ function channelsOf(channels: ReadonlyArray<string>): string[] {
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+export function withTitlePrefix(prefix: string | undefined, title: string): string {
+  return !prefix || title.startsWith(prefix) ? title : `${prefix} ${title}`;
 }
 
 function daysOf(days: number): number {

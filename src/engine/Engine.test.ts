@@ -5,7 +5,7 @@ import * as Path from "node:path";
 import type { ModelSelection } from "@t3tools/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Engine } from "./Engine.ts";
+import { Engine, withTitlePrefix } from "./Engine.ts";
 import type { BotConfig, SecretStore } from "./store.ts";
 import type { T3Client } from "./t3/T3Client.ts";
 
@@ -73,7 +73,7 @@ async function setup(world: World, botExtra: Partial<BotConfig> = {}) {
     ...botExtra,
   };
   await engine.config.update((config) => ({ ...config, bots: [bot] }));
-  const commands: Array<{ type: string; threadId?: string }> = [];
+  const commands: Array<{ type: string; threadId?: string; title?: string }> = [];
   const launches: Array<{ projectId: string; title: string; modelSelection: unknown }> = [];
   engine.t3 = {
     getShell: async () => ({ projects: world.projects, threads: world.threads }),
@@ -82,7 +82,7 @@ async function setup(world: World, botExtra: Partial<BotConfig> = {}) {
       if (world.projection === undefined) throw new Error("Thread not found");
       return { thread: world.projection };
     },
-    dispatch: async (command: { type: string; threadId?: string }) => {
+    dispatch: async (command: { type: string; threadId?: string; title?: string }) => {
       commands.push(command);
       if (command.type === "thread.unarchive") {
         const index = world.archived.findIndex((candidate) => candidate.id === command.threadId);
@@ -201,5 +201,37 @@ describe("Engine recovering the bot's orchestrator thread", () => {
     expect(commands).toEqual([]);
     expect(launches).toHaveLength(1);
     expect(storedBot()).toMatchObject({ threadId: "orchestrator-old", projectId: "p1", modelSelection: MODEL });
+  });
+});
+
+describe("Engine thread title prefix", () => {
+  const world = (): World => ({
+    projects: [project("p1")],
+    threads: [thread("orchestrator-old", "p1"), thread("digest-run", "p1", { title: "MoMi daily digest" })],
+    archived: [],
+  });
+
+  it("prefixes the titles of conversation threads but not the orchestrator's", async () => {
+    const { engine, launches } = await setup(world(), { threadTitlePrefix: "💬" });
+
+    await engine.createConversationThread("bot-1", "Deploy question", first);
+    await engine.createFreshThread("bot-1");
+
+    expect(launches.map((launch) => launch.title)).toEqual(["💬 Deploy question", expect.stringMatching(/^MoMi orchestrator · /)]);
+  });
+
+  it("leaves titles alone without a prefix", async () => {
+    const { engine, launches } = await setup(world());
+
+    await engine.createConversationThread("bot-1", "Deploy question", first);
+
+    expect(launches[0]!.title).toBe("Deploy question");
+  });
+
+  it("adds the prefix once", () => {
+    expect(withTitlePrefix("💬", "💬 Deploy question")).toBe("💬 Deploy question");
+    expect(withTitlePrefix("💬", "Deploy question")).toBe("💬 Deploy question");
+    expect(withTitlePrefix(undefined, "Deploy question")).toBe("Deploy question");
+    expect(withTitlePrefix("", "Deploy question")).toBe("Deploy question");
   });
 });

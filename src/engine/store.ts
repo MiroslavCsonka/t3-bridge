@@ -30,6 +30,7 @@ export interface BotConfig {
   readonly manifestVersion?: number;
   readonly conversationMode?: ConversationMode;
   readonly settleAfterDays?: number;
+  readonly threadTitlePrefix?: string;
   readonly announceChannels?: ReadonlyArray<string>;
   readonly reactionCategories?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly createdAt: string;

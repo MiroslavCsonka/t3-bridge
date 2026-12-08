@@ -98,6 +98,7 @@ async function setup(
   if (options.dataDir === undefined) dirs.push(dataDir);
   const opened: string[] = [];
   const settled: string[] = [];
+  const labelled: string[] = [];
   let next = 0;
   const bot: BotConfig = {
     id: "bot-1",
@@ -142,10 +143,13 @@ async function setup(
     settleThread: async (threadId) => {
       settled.push(threadId);
     },
+    labelThread: async (threadId) => {
+      labelled.push(threadId);
+    },
     settleAfterMs: 7 * DAY,
   });
   await router.start();
-  return { router, dataDir, opened, settled, ...shared };
+  return { router, dataDir, opened, settled, labelled, ...shared };
 }
 
 function dm(text: string, ts: string, threadTs?: string): InboundMessage {
@@ -397,7 +401,7 @@ describe("ConversationRouter", () => {
         .map(({ conversation, post }) => [conversation.id, conversation.threadTs, (post as { markdown: string }).markdown]);
 
     it("posts as the bot and binds the new Slack thread to the T3 thread", async () => {
-      const { router, upserts, subscribed, opened } = await setup();
+      const { router, upserts, subscribed, opened, labelled } = await setup();
       const result = await router.announce({ channel: "C9", text: "Sentry: checkout errors doubled", threadId: "t-alert", title: "Checkout errors" });
 
       expect(result).toEqual({
@@ -423,6 +427,7 @@ describe("ConversationRouter", () => {
       });
       expect(subscribed).toEqual(["t-alert"]);
       expect(opened).toEqual([]);
+      expect(labelled).toEqual(["t-alert"]);
       await router.stop();
     });
 
