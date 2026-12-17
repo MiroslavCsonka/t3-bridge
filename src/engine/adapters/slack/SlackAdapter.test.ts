@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { exportDirectory } from "./exports.ts";
+import { describe, expect, it, vi } from "vitest";
 
 import type { InboundMessage, InboundReaction } from "../../core/types.ts";
 import { makeLogger } from "../../log.ts";
@@ -12,6 +15,7 @@ interface Call {
 function setup(
   options: {
     threaded?: boolean;
+    omitExportIds?: boolean;
     rejectPlans?: boolean;
     rejectMarkdownOnce?: boolean;
     rejectTaskCards?: boolean;
@@ -49,6 +53,10 @@ function setup(
   const inbound: InboundMessage[] = [];
   Object.assign(adapter as unknown as Record<string, unknown>, {
     web: {
+      filesUploadV2: async (args: Record<string, unknown>) => {
+        calls.push({ method: "upload", args });
+        return { ok: true, files: options.omitExportIds ? [] : [{ files: [{ id: "F1" }, { id: "F2" }] }] };
+      },
       chat: {
         getPermalink: async () => ({ permalink: "https://x.slack.com/archives/C1/p1" }),
         postMessage: record("postMessage"),
@@ -88,7 +96,9 @@ function setup(
       conversations: {
         open: async () => ({ channel: { id: "D9" } }),
         info: async () => ({ channel: { user: "U1" } }),
-        replies: async () => ({
+        replies: async ({ ts }: { ts: string }) => ts === "123.45" ? {
+          messages: [{ thread_ts: ts, files: [{ id: "F1" }, { id: "F2" }] }],
+        } : ({
           messages: [
             {
               ts: "100.000",
@@ -756,5 +766,73 @@ describe("SlackAdapter feedback reactions", () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(reactions).toHaveLength(1);
+  });
+});
+
+describe("Slack thread exports", () => {
+  const thread = { id: "C1", label: "demo", threadTs: "123.45" };
+  const post = (markdown: string, streaming = false) =>
+    ({ kind: "assistant", markdown, streaming, images: [] } as const);
+
+  async function fixture() {
+    const root = await mkdtemp((await realpath(tmpdir())) + "/bridge-");
+    vi.stubEnv("T3_SLACK_EXPORT_DIR", root);
+    const dir = exportDirectory(thread)!;
+    await mkdir(dir, { recursive: true });
+    return { dir, root, cleanup: async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }};
+  }
+
+  it("uploads two files once on completion, leaving external links intact", async ({ onTestFinished }) => {
+    const { dir, cleanup } = await fixture();
+    onTestFinished(cleanup);
+    const { adapter, calls } = setup({ threaded: true });
+    expect(adapter.exportHint(thread)[0]).toContain(dir);
+    await writeFile(`${dir}/my file.csv`, "a,b");
+    await writeFile(`${dir}/notes.md`, "Notes");
+    const csv = `[Download CSV](${dir}/my%20file.csv)`;
+    const md = `${csv} ${csv} [Notes](file://${dir}/notes.md) [site](https://example.org/test.csv)`;
+    const draft = await adapter.upsert(thread, post(md, true), null);
+    expect(calls.some(c => c.method === "upload")).toBe(false);
+    const result = await adapter.upsert(thread, post(md), draft);
+    await adapter.upsert(thread, post(md), result);
+    expect(JSON.stringify(calls)).not.toContain(dir);
+    expect(JSON.stringify(calls)).toContain("https://example.org/test.csv");
+    expect(calls.filter(c => c.method === "upload").map(c => c.args)).toEqual([{
+      channel_id: "C1", thread_ts: "123.45", initial_comment: "Requested files", file_uploads: [
+        { filename: "my file.csv", file: Buffer.from("a,b") },
+        { filename: "notes.md", file: Buffer.from("Notes") },
+      ],
+    }]);
+  });
+
+  it("does not claim success or retry an unconfirmed upload on edit", async ({ onTestFinished }) => {
+    const { dir, cleanup } = await fixture();
+    onTestFinished(cleanup);
+    const { adapter, calls } = setup({ omitExportIds: true });
+    await writeFile(`${dir}/ok.csv`, "ok");
+    const reply = post(`[CSV](${dir}/ok.csv)`);
+    const ref = await adapter.upsert(thread, reply, null);
+    expect(ref.exports).toBe("unconfirmed");
+    await adapter.upsert(thread, reply, ref);
+    expect(calls.filter(c => c.method === "upload")).toHaveLength(1);
+  });
+
+  it("reports unsafe or missing exports without sharing any part of the batch", async ({ onTestFinished }) => {
+    const { root, dir, cleanup } = await fixture();
+    onTestFinished(cleanup);
+    await writeFile(`${root}/other.csv`, "other");
+    await symlink(`${root}/other.csv`, `${dir}/link.csv`);
+    await writeFile(`${dir}/ok.csv`, "ok");
+    for (const path of [`${root}/other.csv`, `${dir}/link.csv`, `${dir}/missing.md`, `${dir}/../../other.csv`]) {
+      const { adapter, calls } = setup();
+      const ref = await adapter.upsert(thread, post(`[ok](${dir}/ok.csv) [bad](${path})`), null);
+      expect(ref.exports).toBe("unconfirmed");
+      expect(calls.some(c => c.method === "upload")).toBe(false);
+      expect(calls.at(-1)?.args.text).toContain("couldn’t confirm");
+      expect(JSON.stringify(calls)).not.toContain(root);
+    }
   });
 });

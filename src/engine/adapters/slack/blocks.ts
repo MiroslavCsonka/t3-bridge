@@ -8,6 +8,7 @@ import type {
   SubagentTask,
 } from "../../core/types.ts";
 import { truncate } from "../../core/markdown.ts";
+import { extractExports } from "./exports.ts";
 import { notificationText, toMrkdwn } from "./format.ts";
 
 // Block Kit is a wide union; these posts only use a handful of shapes, kept loose on purpose.
@@ -57,7 +58,7 @@ function freshBlockId(prefix: string) {
 function taskFields(task: SubagentTask) {
   const meta = [task.model, statusLabel(task.status)].filter(Boolean).join(" · ");
   const progress = task.progress && task.status === "running" ? task.progress : null;
-  const output = task.result ? truncate(task.result, SUBAGENT_CARD_OUTPUT_LIMIT) : null;
+  const output = task.result ? truncate(extractExports(task.result).markdown, SUBAGENT_CARD_OUTPUT_LIMIT) : null;
   return {
     task_id: truncate(task.id, 200),
     title: truncate(task.title, 200),

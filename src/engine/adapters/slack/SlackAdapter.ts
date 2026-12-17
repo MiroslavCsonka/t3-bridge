@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { exportDirectory, exportHint, extractExports, readExports } from "./exports.ts";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import type { ProviderApprovalDecision } from "@t3tools/contracts";
@@ -138,6 +140,7 @@ interface SlackReactionEvent {
  * with its own pair of tokens.
  */
 export class SlackAdapter implements ChatAdapter {
+  readonly exportHint = exportHint;
   readonly mentionHint = "write @Name to notify someone";
   private readonly web: WebClient;
   private socket: SocketModeClient | null = null;
@@ -831,6 +834,57 @@ export class SlackAdapter implements ChatAdapter {
   }
 
   async upsert(
+    conversation: ConversationRef,
+    post: OutboundPost,
+    existing: MessageRef | null,
+  ): Promise<MessageRef> {
+    const dir = exportDirectory(conversation);
+    if (!dir || post.kind !== "assistant") return this.renderMessage(conversation, post, existing);
+    const { markdown, paths } = extractExports(post.markdown);
+    const ref = await this.renderMessage(conversation, { ...post, markdown }, existing);
+    if (post.streaming || !paths.length || ref.exports !== undefined) return ref;
+    try {
+      const file_uploads = await readExports(dir, paths);
+      // Without a comment Slack can accept the upload but leave the files private.
+      const result = await this.web.filesUploadV2({
+        channel_id: conversation.id,
+        thread_ts: conversation.threadTs!,
+        initial_comment: "Requested files",
+        file_uploads,
+      });
+      const ids = result.files.flatMap(batch => batch.files?.map(file => file.id) ?? []);
+      if (ids.length !== paths.length || ids.some(id => !id)) throw new Error("Missing Slack file IDs");
+      await this.confirmExports(conversation, ref, ids as string[]);
+      return { ...ref, exports: "done" };
+    } catch (error) {
+      this.log.warn(`[${this.name}] Slack export failed`, error);
+      await this.web.chat.postMessage({
+        ...threadTarget(conversation),
+        text: "I couldn’t confirm file delivery. If the attachments are missing, ask me to regenerate them.",
+      }).catch(() => this.log.warn("Failed to report Slack export failure"));
+      // An uncertain upload must not be repeated automatically on a message edit.
+      return { ...ref, exports: "unconfirmed" };
+    }
+  }
+
+  private async confirmExports(conversation: ConversationRef, ref: MessageRef, ids: string[]) {
+    for (const delay of [0, 1000, 3000]) {
+      if (delay) await sleep(delay);
+      const replies = await this.web.conversations.replies({
+        channel: conversation.id,
+        ts: conversation.threadTs!,
+        ...(ref.ts ? { oldest: ref.ts } : {}),
+        limit: 100,
+      });
+      const attached = new Set(replies.messages?.flatMap(message =>
+        message.thread_ts === conversation.threadTs ? message.files?.map(file => file.id) ?? [] : [],
+      ));
+      if (ids.every(id => attached.has(id))) return;
+    }
+    throw new Error("Uploaded files absent from Slack thread");
+  }
+
+  private async renderMessage(
     conversation: ConversationRef,
     post: OutboundPost,
     existing: MessageRef | null,

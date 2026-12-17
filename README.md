@@ -147,6 +147,13 @@ continue that request; start a new message for a new one.
 - Images go both ways: pictures you attach in Slack reach the agent, and screenshots or images
   the agent shows (including ones it saved on the computer) are uploaded to the thread.
 - HTML pages the agent renders arrive as an `.html` file.
+- To enable CSV and Markdown attachments in Slack threads, set `T3_SLACK_EXPORT_DIR` to
+  an absolute, private directory on the bridge host and restart the bridge. Use a real
+  directory without symlinks. Each request tells the agent to create the subdirectory
+  `<channel ID>/<parent timestamp>/` and link the files there with absolute Markdown links.
+  The bridge uploads up to ten files (20 MiB combined) in one reply and checks the file
+  IDs in the thread. The bot needs file upload and thread history access. Exports remain
+  on disk until removed by the operator.
 - Messages typed in T3 itself also show up in Slack, marked _Sent from T3_.
 - Every message reaches T3 tagged with its thread, e.g. `[Slack · Riza · thread "Check Pro PRs"]`,
   so a reply like "yes, merge it" arrives with its subject. Slack's thread list uses the same titles.

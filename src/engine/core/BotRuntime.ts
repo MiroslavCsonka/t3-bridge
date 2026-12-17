@@ -1010,6 +1010,7 @@ export class BotRuntime {
           : [`${message.replyTo === null ? "new thread" : "thread"} "${title}"`]),
         ...(this.bot.reminder ? ["delegate via subagents, brief them from project memory"] : []),
         `on wake-ups that need nothing from the user, reply only ${SILENT_REPLY}`,
+        ...(this.options.adapter.exportHint?.(conversation) ?? []),
         ...(this.options.adapter.mentionHint ? [this.options.adapter.mentionHint] : []),
       ].join(" · ")}]\n`;
       // Recorded before dispatching: the run's first events can arrive before dispatch returns.

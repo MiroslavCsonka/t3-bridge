@@ -448,6 +448,7 @@ export class ConversationRouter {
     const adapter = this.options.adapter;
     return {
       ...(adapter.mentionHint === undefined ? {} : { mentionHint: adapter.mentionHint }),
+      ...(adapter.exportHint ? { exportHint: adapter.exportHint } : {}),
       start: async () => {},
       stop: async () => {},
       upsert: async (conversation, post, existing) => {

@@ -290,7 +290,12 @@ export function extractLocalFiles(markdown: string): { markdown: string; paths: 
     .replace(
       /(!?)\[([^\]]*)\]\(\s*<?((?:file:\/\/)?\/[^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g,
       (match, bang: string, label: string, target: string) => {
-        const path = decodeURIComponent(target.replace(/^file:\/\//, "").split(/[?#]/)[0]!);
+        let path: string;
+        try {
+          path = decodeURIComponent(target.replace(/^file:\/\//, "").split(/[?#]/)[0]!);
+        } catch {
+          return label;
+        }
         if (localFileMime(path) === undefined) return match;
         if (!paths.includes(path)) paths.push(path);
         return bang ? "" : label;
