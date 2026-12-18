@@ -285,6 +285,65 @@ describe("BotRuntime project memory", () => {
   });
 });
 
+describe("BotRuntime in locked mode", () => {
+  const later = (ms: number) => new Date(Date.now() + ms).toISOString();
+  let sequence = 500;
+  const event = (type: string, payload: unknown) => ({
+    kind: "event",
+    sequence: (sequence += 1),
+    event: { type, payload },
+  });
+  const run = (id: string, userMessageId: string, status: string) =>
+    event("run.updated", { id, userMessageId, status });
+  const reply = (id: string, runId: string, text: string, streaming = false) =>
+    event("turn-item.updated", {
+      type: "assistant_message",
+      id,
+      runId,
+      nodeId: null,
+      text,
+      streaming,
+      updatedAt: later(1000),
+    });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+  const said = (upserts: Array<{ post: OutboundPost }>) =>
+    upserts.flatMap(({ post }) => (post.kind === "assistant" ? [post.markdown] : []));
+  afterEach(() => {
+    delete process.env.T3_BRIDGE_LOCKED_TEAM;
+  });
+
+  it("posts only the answer a run ends with, not the notes written on the way", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, upserts, dispatched, feed } = await setup();
+    await runtime.handleMessage(mention("What changed?", "200.000", async () => []));
+    const messageId = dispatched[0]!.messageId;
+    expect(dispatched[0]!.text).not.toContain("NO_REPLY");
+    await feed(run("run-1", messageId, "running"));
+    await feed(reply("a-1", "run-1", "Now reading the code."));
+    await feed(reply("a-2", "run-1", "Interim finding."));
+    await feed(reply("a-3", "run-1", "The ans", true));
+    await feed(reply("a-3", "run-1", "The answer."));
+    await settle();
+    expect(said(upserts)).toEqual([]);
+    await feed(run("run-1", messageId, "completed"));
+    await settle();
+    expect(said(upserts)).toEqual(["The answer."]);
+  });
+
+  it("still posts every message as it is written when not locked", async () => {
+    const { runtime, upserts, dispatched, feed } = await setup();
+    await runtime.handleMessage(mention("What changed?", "201.000", async () => []));
+    const messageId = dispatched[0]!.messageId;
+    expect(dispatched[0]!.text).toContain("NO_REPLY");
+    await feed(run("run-2", messageId, "running"));
+    await feed(reply("b-1", "run-2", "Now reading the code."));
+    await feed(reply("b-2", "run-2", "The answer."));
+    await feed(run("run-2", messageId, "completed"));
+    await settle();
+    expect(said(upserts)).toEqual(["Now reading the code.", "The answer."]);
+  });
+});
+
 describe("BotRuntime wake-ups", () => {
   const later = (ms: number) => new Date(Date.now() + ms).toISOString();
   let sequence = 10;

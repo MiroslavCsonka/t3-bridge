@@ -482,7 +482,17 @@ export class BotRuntime {
       this.routeWakeReply(item, keyed, run);
       return;
     }
+    if (item.type === "assistant_message" && run !== undefined && locked() && this.unfinished(run)) {
+      this.heldReplies.set(item.id, item);
+      return;
+    }
+    this.heldReplies.delete(item.id);
     this.enqueue(keyed, item.runId);
+  }
+
+  private unfinished(run: OrchestrationV2Run) {
+    const status = runStatus(run.status);
+    return status === "running" || status === null;
   }
 
   private beforeAnnounce(run: OrchestrationV2Run) {
@@ -689,9 +699,12 @@ export class BotRuntime {
   private applyRun(run: OrchestrationV2Run) {
     this.runs.set(run.id, run);
     const status = runStatus(run.status);
-    if (status !== null && status !== "running")
-      for (const held of [...this.heldReplies.values()])
-        if (held.runId === run.id) this.renderMainItem(held, false);
+    if (status !== null && status !== "running") {
+      const held = [...this.heldReplies.values()].filter((item) => item.runId === run.id);
+      const answerOnly = locked() && !this.isWakeRun(run);
+      if (answerOnly) for (const item of held.slice(0, -1)) this.heldReplies.delete(item.id);
+      for (const item of answerOnly ? held.slice(-1) : held) this.renderMainItem(item, false);
+    }
     if (status !== null) this.updateActivity(run.id, (entry) => applyRunStatus(entry, status));
     const sent = this.state.sentMessages[run.userMessageId];
     if (sent === undefined) return;
@@ -1011,7 +1024,7 @@ export class BotRuntime {
           ? []
           : [`${message.replyTo === null ? "new thread" : "thread"} "${title}"`]),
         ...(this.bot.reminder && !locked() ? ["delegate via subagents, brief them from project memory"] : []),
-        `on wake-ups that need nothing from the user, reply only ${SILENT_REPLY}`,
+        ...(locked() ? [] : [`on wake-ups that need nothing from the user, reply only ${SILENT_REPLY}`]),
         ...(this.options.adapter.exportHint?.(conversation) ?? []),
         ...(!locked() && this.options.adapter.mentionHint ? [this.options.adapter.mentionHint] : []),
       ].join(" · ")}]\n`;
