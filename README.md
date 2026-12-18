@@ -167,6 +167,31 @@ continue that request; start a new message for a new one.
 
 Only allowed people can send work. The bot runs code on your computer, so keep that list short.
 
+## Locked mode
+
+For a bot that answers a whole Slack workspace instead of a short list of people, start the
+bridge with `T3_BRIDGE_LOCKED_TEAM` set to that workspace's team ID. It applies to every bot the
+bridge runs: only Slack bots that open a T3 thread per conversation are started, and Discord,
+Telegram and single-conversation bots are refused. A value that is set but empty or not a team
+ID refuses every bot rather than falling back to ordinary mode. The Slack app must subscribe to
+the `app_mention` event, which the manifest the bridge generates does not include. In locked mode:
+
+- The bot answers only when mentioned, in channels it is a member of that are not shared with
+  another workspace. Direct messages, commands such as `!new` and `!remember`, stop reactions,
+  buttons and shortcuts are ignored.
+- Any full, active member of that workspace may ask. Guests, bots and deactivated people are
+  ignored, and the allowed list is not consulted. Each mention is checked against Slack live.
+  When a member mentions the bot inside an existing thread, the thread's earlier messages and
+  files go to the agent as context whoever wrote them.
+- The bridge refuses to start when the Slack tokens belong to another workspace. Set
+  `T3_BRIDGE_LOCKED_BOT_USER` to also pin the bot's user ID.
+- Threads run in T3's approval-required mode, project memory is off, `@Name` in replies is not
+  turned into a mention, HTML pages and images the agent shows are not uploaded, the completion
+  check mark is left out, and the control panel listens on loopback only.
+
+Set `T3_BRIDGE_EXPORT_TOOL` to the name of a tool your agent uses to write exports, and each
+request tells the agent to use it for the thread's export directory.
+
 ## Project memory
 
 Each bot remembers lasting facts about its project: how to reach a server, where something lives,

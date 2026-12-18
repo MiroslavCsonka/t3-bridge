@@ -233,6 +233,38 @@ describe("ConversationRouter", () => {
     await router.stop();
   });
 
+  it("serves any member the adapter admitted in locked mode, on mentions only", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    try {
+      const { router, opened } = await setup();
+      const mention = (text: string, ts: string, extra: Partial<InboundMessage> = {}): InboundMessage => ({
+        ...dm(text, ts),
+        conversation: { id: "C1", label: "#ops" },
+        ref: { channel: "C1", ts },
+        userId: "U77",
+        isDirect: false,
+        mentionsBot: true,
+        ...extra,
+      });
+      await router.handleMessage(mention("Where is order 1?", "100.1"));
+      await router.handleMessage(mention("no mention", "200.1", { mentionsBot: false }));
+      await router.handleMessage(mention("direct", "300.1", { isDirect: true }));
+      await router.handleMessage(mention("!stop", "400.1"));
+      await router.handleMessage(mention("!remember this", "500.1"));
+      expect(opened).toEqual(["Where is order 1?"]);
+      await router.stop();
+    } finally {
+      delete process.env.T3_BRIDGE_LOCKED_TEAM;
+    }
+  });
+
+  it("still ignores people outside the list when it is not locked", async () => {
+    const { router, opened } = await setup();
+    await router.handleMessage({ ...dm("hello", "100.1"), userId: "U77" });
+    expect(opened).toEqual([]);
+    await router.stop();
+  });
+
   it("stops every conversation on a stop outside any of them", async () => {
     const { router, stops, replies } = await setup();
     await router.handleMessage(dm("Fix the login bug", "100.1"));

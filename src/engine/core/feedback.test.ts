@@ -168,6 +168,19 @@ describe("recordFeedback", () => {
     expect((await FS.stat(feedbackFile(dir))).mode & 0o777).toBe(0o600);
   });
 
+  it("records reactions from people off the list only in locked mode", async () => {
+    const dir = await dataDir();
+    const stranger = () => reaction({ userId: "U77" });
+    expect(await recordFeedback({ dataDir: dir, bot, reaction: stranger(), threadIdOf: () => null })).toBeNull();
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    try {
+      await recordFeedback({ dataDir: dir, bot, reaction: stranger(), threadIdOf: () => null });
+    } finally {
+      delete process.env.T3_BRIDGE_LOCKED_TEAM;
+    }
+    expect((await lines(dir)).map((entry) => entry.userId)).toEqual(["U77"]);
+  });
+
   it("records a removal as its own line after the addition", async () => {
     const dir = await dataDir();
     await recordFeedback({ dataDir: dir, bot, reaction: reaction({ reaction: "-1::skin-tone-3" }), threadIdOf: () => null });

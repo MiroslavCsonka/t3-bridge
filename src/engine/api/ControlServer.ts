@@ -1,3 +1,4 @@
+import { locked } from "../locked.ts";
 import * as Crypto from "node:crypto";
 import * as FS from "node:fs/promises";
 import * as Http from "node:http";
@@ -37,6 +38,7 @@ class HttpError extends Error {
 
 /** Tailscale hands out addresses in 100.64.0.0/10; the control panel listens there and on loopback only. */
 export function tailnetAddresses(): string[] {
+  if (locked()) return [];
   return Object.values(OS.networkInterfaces())
     .flatMap((entries) => entries ?? [])
     .filter((entry) => entry.family === "IPv4" && !entry.internal)

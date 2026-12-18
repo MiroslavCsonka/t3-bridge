@@ -1,3 +1,5 @@
+import { exportTool, locked, lockedBotUser, lockedTeam } from "../../locked.ts";
+import { fullMember, internalChannel } from "./access.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 import { exportDirectory, exportHint, extractExports, readExports } from "./exports.ts";
 import { SocketModeClient } from "@slack/socket-mode";
@@ -140,7 +142,12 @@ interface SlackReactionEvent {
  * with its own pair of tokens.
  */
 export class SlackAdapter implements ChatAdapter {
-  readonly exportHint = exportHint;
+  readonly exportHint = (conversation: ConversationRef) => {
+    const tool = exportTool();
+    if (tool === null) return exportHint(conversation);
+    const dir = exportDirectory(conversation);
+    return dir ? [`For requested CSVs use ${tool} for ${dir}. Include the returned path as [CSV](absolute-path) for automatic Slack upload. Never show a raw path. Only one concise final answer.`] : [];
+  };
   readonly mentionHint = "write @Name to notify someone";
   private readonly web: WebClient;
   private socket: SocketModeClient | null = null;
@@ -162,7 +169,7 @@ export class SlackAdapter implements ChatAdapter {
   /** Messages picked with "Send to …", waiting for the person to confirm in the modal. */
   private readonly pendingForwards = new Map<string, PendingForward>();
   /** Set once the workspace refuses canvases (free plan, disabled); long replies then stay in chat. */
-  private canvasesRejected = false;
+  private canvasesRejected = locked();
 
   private readonly tokens: SlackTokens;
   private readonly log: Logger;
@@ -189,7 +196,7 @@ export class SlackAdapter implements ChatAdapter {
     this.socket = socket;
 
     socket.on(
-      "message",
+      locked() ? "app_mention" : "message",
       ({ ack, event }: { ack: () => Promise<void>; event: SlackEventMessage }) => {
         void ack();
         void this.onMessage(event).catch((error: unknown) =>
@@ -201,7 +208,7 @@ export class SlackAdapter implements ChatAdapter {
       "reaction_added",
       ({ ack, event }: { ack: () => Promise<void>; event: SlackReactionEvent }) => {
         void ack();
-        if (STOP_REACTIONS.has(event.reaction) && event.user !== this.botUserId) {
+        if (!locked() && STOP_REACTIONS.has(event.reaction) && event.user !== this.botUserId) {
           void this.handlers?.onAction({
             type: "stop",
             userId: event.user,
@@ -252,6 +259,10 @@ export class SlackAdapter implements ChatAdapter {
         ack: (response?: unknown) => Promise<void>;
         body: Record<string, unknown>;
       }) => {
+        if (locked()) {
+          void ack();
+          return;
+        }
         void this.onInteractive(body, ack).catch((error: unknown) => {
           this.log.error(`[${this.name}] Slack interaction`, error);
           void ack();
@@ -270,6 +281,11 @@ export class SlackAdapter implements ChatAdapter {
       const auth = await this.web.auth.test();
       this.botUserId = auth.user_id ?? "";
       this.teamId = auth.team_id ?? "";
+      if (
+        locked() &&
+        (this.teamId !== lockedTeam() || (lockedBotUser() !== null && this.botUserId !== lockedBotUser()))
+      )
+        throw new Error("Unexpected Slack identity");
       await socket.start();
       handlers.onStatus({
         state: "connected",
@@ -369,6 +385,19 @@ export class SlackAdapter implements ChatAdapter {
     const mention = this.botUserId ? `<@${this.botUserId}>` : null;
     const rawText = event.text ?? "";
     const mentionsBot = mention !== null && rawText.includes(mention);
+    if (locked()) {
+      if (
+        !mentionsBot ||
+        isDirect ||
+        event.type !== "app_mention" ||
+        (event.team && event.team !== this.teamId)
+      )
+        return;
+      const user = await this.web.users.info({ user: event.user });
+      if (!fullMember(user.user, lockedTeam())) return;
+      const info = await this.web.conversations.info({ channel: event.channel });
+      if (!internalChannel(info.channel)) return;
+    }
     const text = (mention ? rawText.replaceAll(mention, "") : rawText).trim();
     const message: InboundMessage = {
       conversation: {
@@ -667,6 +696,7 @@ export class SlackAdapter implements ChatAdapter {
 
   /** The agent's `@Name`s as Slack mentions. */
   private async withMentions(markdown: string) {
+    if (locked()) return markdown.replace(/<(!|@)/g, "&lt;$1");
     if (!mayMention(markdown)) return markdown;
     return linkMentions(markdown, await this.memberDirectory());
   }
@@ -700,6 +730,11 @@ export class SlackAdapter implements ChatAdapter {
   }
 
   private async downloadFile(url: string): Promise<Buffer> {
+    if (locked()) {
+      const source = new URL(url);
+      if (source.protocol !== "https:" || source.hostname !== "files.slack.com" || source.port)
+        throw new Error("Untrusted attachment host");
+    }
     const response = await fetch(url, {
       headers: { authorization: `Bearer ${this.tokens.botToken}` },
     });
@@ -720,7 +755,7 @@ export class SlackAdapter implements ChatAdapter {
   }
 
   async setThreadTitle(conversation: ConversationRef, title: string): Promise<void> {
-    if (!this.threaded || conversation.threadTs === undefined) return;
+    if (locked() || !this.threaded || conversation.threadTs === undefined) return;
     await this.web
       .apiCall("agents.sessions.rename", {
         channel_id: conversation.id,
@@ -784,6 +819,10 @@ export class SlackAdapter implements ChatAdapter {
       await this.web.reactions
         .remove({ channel, timestamp, name: RUN_REACTIONS[previous] })
         .catch(() => {});
+    }
+    if (locked() && status === "completed") {
+      await this.setWorking(channel, sessionThreadTs ?? timestamp, this.runningRequests.has(thread));
+      return;
     }
     await this.web.reactions
       .add({ channel, timestamp, name: RUN_REACTIONS[status] })
@@ -910,6 +949,7 @@ export class SlackAdapter implements ChatAdapter {
   ): Promise<MessageRef> {
     if (post.kind === "question")
       this.questions.set(`${post.threadId}:${post.requestId}`, post.questions);
+    if (locked() && post.kind === "html") throw new Error("HTML attachments disabled");
     if (post.kind === "html") return existing ?? (await this.postHtml(conversation, post));
     if (post.kind === "assistant") {
       const shown =
@@ -1282,6 +1322,7 @@ export class SlackAdapter implements ChatAdapter {
   }
 
   private async uploadImages(channel: string, images: ReadonlyArray<ImageRef>, threadTs?: string) {
+    if (locked()) return;
     for (const image of images) {
       try {
         const loaded = await image.load();

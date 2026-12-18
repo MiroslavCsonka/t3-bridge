@@ -1,0 +1,14 @@
+const setting = (name: string): string | null => process.env[name]?.trim() || null;
+
+export const locked = (): boolean => process.env.T3_BRIDGE_LOCKED_TEAM !== undefined;
+export const lockedTeam = (): string | null => (locked() ? (setting("T3_BRIDGE_LOCKED_TEAM") ?? "") : null);
+export const lockedBotUser = (): string | null => setting("T3_BRIDGE_LOCKED_BOT_USER");
+export const exportTool = (): string | null => setting("T3_BRIDGE_EXPORT_TOOL");
+
+export function lockedRefusal(bot: { readonly platform: string; readonly conversationMode?: string }): string | null {
+  if (!locked()) return null;
+  if (!/^T[A-Z0-9]{4,}$/.test(lockedTeam() ?? "")) return "T3_BRIDGE_LOCKED_TEAM is not a Slack team ID";
+  if (bot.platform !== "slack") return "locked mode serves Slack bots only";
+  if (bot.conversationMode !== "per-thread") return "locked mode needs one T3 thread per conversation";
+  return null;
+}

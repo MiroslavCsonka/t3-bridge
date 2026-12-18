@@ -1,3 +1,4 @@
+import { locked } from "../locked.ts";
 import * as Path from "node:path";
 
 import { readJson, writeJsonAtomic } from "../store.ts";
@@ -176,6 +177,9 @@ export class ConversationRouter {
   }
 
   async handleMessage(message: InboundMessage): Promise<void> {
+    if (locked() && (
+      !message.mentionsBot || message.isDirect || STOP_COMMAND.test(message.text.trim()) ||
+      /^(?:[!\/](remember|forget|new)\b|new!)/i.test(message.text.trim()))) return;
     const key = this.keyOf(message);
     const record = this.state.conversations[key];
     if (
@@ -210,6 +214,7 @@ export class ConversationRouter {
   }
 
   async handleAction(action: InboundAction): Promise<void> {
+    if (locked()) return;
     const sessions = [...this.sessions.values()];
     if (action.type === "stop") {
       const key = action.message === undefined ? undefined : this.lookup(action.message);
@@ -244,6 +249,7 @@ export class ConversationRouter {
       },
     });
     const record = this.state.conversations[key];
+    if (locked()) return;
     if (entry === null || entry.change !== "added" || entry.threadId === null || record === undefined) return;
     const note = reactionNote(entry, userName ?? entry.userId);
     if (note === null) return;

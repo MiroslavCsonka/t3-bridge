@@ -34,6 +34,7 @@ import {
 import { categoriesFor, reactionCategoriesOf } from "./core/feedback.ts";
 import { DEFAULT_INSTRUCTIONS } from "./core/render.ts";
 import { RefusedError, type ChatAdapter } from "./core/types.ts";
+import { locked, lockedRefusal } from "./locked.ts";
 import { makeLogger } from "./log.ts";
 import {
   ConfigStore,
@@ -260,7 +261,7 @@ export class Engine {
       projectId: ProjectId.make(input.projectId),
       title: input.title.trim() || "Orchestrator",
       modelSelection,
-      runtimeMode: "full-access",
+      runtimeMode: locked() ? "approval-required" : "full-access",
       interactionMode: "default",
       workspaceStrategy: { type: "root" },
       initialMessage: {
@@ -710,6 +711,8 @@ export class Engine {
 
   private async startBot(bot: BotConfig) {
     if (!bot.enabled) return;
+    const refusal = lockedRefusal(bot);
+    if (refusal !== null) return this.log.error(`[${bot.name}] not started: ${refusal}`);
     const adapter = await this.makeAdapter(bot);
     if (adapter === null) return;
     const shared = {
@@ -871,5 +874,6 @@ function describeT3Status(status: T3ConnectionStatus, label: string) {
 
 /** The bot's instructions with where its project memory is and how to use it. */
 function withMemory(instructions: string, dir: string): string {
+  if (locked()) return instructions;
   return `${instructions}\n\n${memoryInstructions(dir)}`;
 }

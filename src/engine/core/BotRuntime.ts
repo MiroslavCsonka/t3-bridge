@@ -1,3 +1,4 @@
+import { locked } from "../locked.ts";
 import * as Crypto from "node:crypto";
 import * as FS from "node:fs/promises";
 import * as Path from "node:path";
@@ -908,7 +909,7 @@ export class BotRuntime {
   // ── chat → T3 ───────────────────────────────────────────────────────────
 
   private isAllowed(userId: string) {
-    return this.bot.allowedUserIds.includes(userId);
+    return locked() || this.bot.allowedUserIds.includes(userId);
   }
 
   async handleMessage(message: InboundMessage): Promise<void> {
@@ -1008,10 +1009,10 @@ export class BotRuntime {
         ...(title === null
           ? []
           : [`${message.replyTo === null ? "new thread" : "thread"} "${title}"`]),
-        ...(this.bot.reminder ? ["delegate via subagents, brief them from project memory"] : []),
+        ...(this.bot.reminder && !locked() ? ["delegate via subagents, brief them from project memory"] : []),
         `on wake-ups that need nothing from the user, reply only ${SILENT_REPLY}`,
         ...(this.options.adapter.exportHint?.(conversation) ?? []),
-        ...(this.options.adapter.mentionHint ? [this.options.adapter.mentionHint] : []),
+        ...(!locked() && this.options.adapter.mentionHint ? [this.options.adapter.mentionHint] : []),
       ].join(" · ")}]\n`;
       // Recorded before dispatching: the run's first events can arrive before dispatch returns.
       recorded = messageId;
@@ -1160,6 +1161,7 @@ export class BotRuntime {
    * Chat is not told; the bot's page shows the memory. Each reply or result is read once.
    */
   private async saveFacts(id: string, text: string, source: string) {
+    if (locked()) return;
     const facts = rememberedFacts(text);
     if (facts.length === 0 || this.state.remembered?.includes(id)) return;
     this.state.remembered = [...(this.state.remembered ?? []), id].slice(-MAX_RECORDS);

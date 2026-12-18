@@ -1,3 +1,4 @@
+import { locked } from "../locked.ts";
 import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 
@@ -92,7 +93,7 @@ export async function recordFeedback(options: {
   readonly threadIdOf: (threadTs: string | null) => string | null;
 }): Promise<FeedbackEntry | null> {
   const { bot, reaction } = options;
-  if (!bot.allowedUserIds.includes(reaction.userId)) return null;
+  if (!locked() && !bot.allowedUserIds.includes(reaction.userId)) return null;
   const details = await reaction.details();
   const entry: FeedbackEntry = {
     ts: reaction.at,
