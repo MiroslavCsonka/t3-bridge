@@ -972,6 +972,7 @@ describe("SlackAdapter locked mode", () => {
       await first.onMessage(mention({ ts: "10.6", type: "message" }));
       await first.onMessage(mention({ ts: "10.7", text: "no mention" }));
       await first.onMessage(mention({ ts: "10.8", team: "T2" }));
+      await first.onMessage(mention({ ts: "10.9", type: "message", channel: "D1", channel_type: "im", text: "hello" }));
       expect(first.inbound.map((message) => message.ref.ts)).toEqual(["10.1"]);
 
       const text = await readFile(`${dir}/state/requests.jsonl`, "utf8");
@@ -985,6 +986,7 @@ describe("SlackAdapter locked mode", () => {
         ["denied", "C1:10.6", "scope"],
         ["denied", "C1:10.7", "scope"],
         ["denied", "C1:10.8", "scope"],
+        ["denied", "D1:10.9", "scope"],
       ]);
       expect(text).not.toContain("hello");
 
@@ -992,6 +994,70 @@ describe("SlackAdapter locked mode", () => {
       await second.onMessage(mention({}));
       await second.onMessage(mention({ ts: "11.1" }));
       expect(second.inbound.map((message) => message.ref.ts)).toEqual(["11.1"]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers a direct message from a full member only when direct messages are switched on", async () => {
+    vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T0LOCKED");
+    vi.stubEnv("T3_BRIDGE_LOCKED_DIRECT", "1");
+    const dir = await mkdtemp(`${tmpdir()}/t3-bridge-locked-`);
+    try {
+      const profile = { display_name: "Riza" };
+      const people: Record<string, unknown> = {
+        U1: { id: "U1", team_id: "T0LOCKED", profile },
+        UGUEST: { id: "UGUEST", team_id: "T0LOCKED", is_restricted: true, profile },
+        USTRANGER: { id: "USTRANGER", team_id: "T2", is_stranger: true, profile },
+      };
+      const made = setup({ dataDir: dir });
+      const internals = made.adapter as unknown as {
+        botUserId: string;
+        teamId: string;
+        web: { users: { info: unknown }; conversations: { info: unknown } };
+      };
+      internals.botUserId = "UBOT";
+      internals.teamId = "T0LOCKED";
+      internals.web.users.info = async ({ user }: { user: string }) => ({ user: people[user] });
+      internals.web.conversations.info = async () => ({ channel: { id: "C1", is_member: true, is_shared: false } });
+      const direct = (extra: Record<string, unknown>) => ({
+        type: "message",
+        channel: "D1",
+        channel_type: "im",
+        user: "U1",
+        ts: "20.1",
+        text: "where is my order",
+        team: "T0LOCKED",
+        ...extra,
+      });
+
+      await made.onMessage(direct({}));
+      await made.onMessage(direct({ ts: "20.2", user: "UGUEST" }));
+      await made.onMessage(direct({ ts: "20.3", user: "USTRANGER" }));
+      await made.onMessage(direct({ ts: "20.4", channel: "C1", channel_type: "channel" }));
+      await made.onMessage(direct({ ts: "20.5", channel: "G1", channel_type: "mpim" }));
+      await made.onMessage(direct({ ts: "20.6", channel: "C1" }));
+      await made.onMessage(direct({ ts: "20.7", team: "T2" }));
+      await made.onMessage(direct({ ts: "20.8", bot_id: "B1" }));
+      await made.onMessage(direct({ ts: "20.9", type: "app_mention", channel: "C1", channel_type: "channel", text: "<@UBOT> hi" }));
+      expect(made.inbound.map((message) => [message.ref.ts, message.isDirect])).toEqual([
+        ["20.1", true],
+        ["20.9", false],
+      ]);
+      const text = await readFile(`${dir}/state/requests.jsonl`, "utf8");
+      const lines = text.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines.map((line) => [line.kind, line.event, line.reason ?? null])).toEqual([
+        ["received", "D1:20.1", null],
+        ["denied", "D1:20.2", "member"],
+        ["denied", "D1:20.3", "member"],
+        ["denied", "C1:20.4", "scope"],
+        ["denied", "G1:20.5", "scope"],
+        ["denied", "C1:20.6", "scope"],
+        ["denied", "D1:20.7", "scope"],
+        ["received", "C1:20.9", null],
+      ]);
+      expect(text).not.toContain("order");
     } finally {
       vi.unstubAllEnvs();
       await rm(dir, { recursive: true, force: true });

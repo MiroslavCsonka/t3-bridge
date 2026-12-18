@@ -3,6 +3,7 @@ const setting = (name: string): string | null => process.env[name]?.trim() || nu
 export const locked = (): boolean => process.env.T3_BRIDGE_LOCKED_TEAM !== undefined;
 export const lockedTeam = (): string | null => (locked() ? (setting("T3_BRIDGE_LOCKED_TEAM") ?? "") : null);
 export const lockedBotUser = (): string | null => setting("T3_BRIDGE_LOCKED_BOT_USER");
+export const lockedDirect = (): boolean => locked() && setting("T3_BRIDGE_LOCKED_DIRECT") === "1";
 export const exportTool = (): string | null => setting("T3_BRIDGE_EXPORT_TOOL");
 
 export function lockedRefusal(bot: { readonly platform: string; readonly conversationMode?: string }): string | null {

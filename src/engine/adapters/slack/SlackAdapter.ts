@@ -1,4 +1,4 @@
-import { exportTool, locked, lockedBotUser, lockedTeam } from "../../locked.ts";
+import { exportTool, locked, lockedBotUser, lockedDirect, lockedTeam } from "../../locked.ts";
 import { fullMember, internalChannel } from "./access.ts";
 import { Ledger } from "./ledger.ts";
 import * as Path from "node:path";
@@ -200,15 +200,14 @@ export class SlackAdapter implements ChatAdapter {
     const socket = new SocketModeClient({ appToken: this.tokens.appToken });
     this.socket = socket;
 
-    socket.on(
-      locked() ? "app_mention" : "message",
-      ({ ack, event }: { ack: () => Promise<void>; event: SlackEventMessage }) => {
-        void ack();
-        void this.onMessage(event).catch((error: unknown) =>
-          this.log.error(`[${this.name}] Slack message`, error),
-        );
-      },
-    );
+    const receive = ({ ack, event }: { ack: () => Promise<void>; event: SlackEventMessage }) => {
+      void ack();
+      void this.onMessage(event).catch((error: unknown) =>
+        this.log.error(`[${this.name}] Slack message`, error),
+      );
+    };
+    socket.on(locked() ? "app_mention" : "message", receive);
+    if (lockedDirect()) socket.on("message", receive);
     socket.on(
       "reaction_added",
       ({ ack, event }: { ack: () => Promise<void>; event: SlackReactionEvent }) => {
@@ -393,17 +392,16 @@ export class SlackAdapter implements ChatAdapter {
     if (locked()) {
       const deny = (reason: string) =>
         this.ledger?.append("denied", eventKey, { channel: event.channel, user: event.user ?? null, reason });
-      if (
-        !mentionsBot ||
-        isDirect ||
-        event.type !== "app_mention" ||
-        (event.team && event.team !== this.teamId)
-      )
-        return deny("scope");
+      const direct =
+        lockedDirect() && isDirect && event.type === "message" && event.channel.startsWith("D");
+      const mentioned = mentionsBot && !isDirect && event.type === "app_mention";
+      if ((!direct && !mentioned) || (event.team && event.team !== this.teamId)) return deny("scope");
       const user = await this.web.users.info({ user: event.user });
       if (!fullMember(user.user, lockedTeam())) return deny("member");
-      const info = await this.web.conversations.info({ channel: event.channel });
-      if (!internalChannel(info.channel)) return deny("channel");
+      if (!direct) {
+        const info = await this.web.conversations.info({ channel: event.channel });
+        if (!internalChannel(info.channel)) return deny("channel");
+      }
       this.ledger?.append("received", eventKey, {
         channel: event.channel,
         thread: event.thread_ts ?? event.ts,
