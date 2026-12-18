@@ -790,7 +790,7 @@ export class Engine {
       this.log.warn(`[${bot.name}] has no Slack tokens; add them in T3 Bridge.`);
       return null;
     }
-    return new SlackAdapter({ botToken, appToken }, this.log, bot.name, isAgentLayout(bot));
+    return new SlackAdapter({ botToken, appToken }, this.log, bot.name, isAgentLayout(bot), this.options.dataDir);
   }
 }
 

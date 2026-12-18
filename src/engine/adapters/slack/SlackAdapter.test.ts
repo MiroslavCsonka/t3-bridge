@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { exportDirectory } from "./exports.ts";
 import { describe, expect, it, vi } from "vitest";
@@ -20,6 +20,7 @@ function setup(
     rejectMarkdownOnce?: boolean;
     rejectTaskCards?: boolean;
     unsupportedMethods?: string[];
+    dataDir?: string;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -49,6 +50,7 @@ function setup(
     makeLogger(() => {}),
     "Test",
     options.threaded ?? false,
+    options.dataDir ?? null,
   );
   const inbound: InboundMessage[] = [];
   Object.assign(adapter as unknown as Record<string, unknown>, {
@@ -893,6 +895,80 @@ describe("Slack thread exports", () => {
       expect(calls.some(c => c.method === "upload")).toBe(false);
       expect(calls.at(-1)?.args.text).toContain("couldn’t confirm");
       expect(JSON.stringify(calls)).not.toContain(root);
+    }
+  });
+});
+
+describe("SlackAdapter locked mode", () => {
+  it("admits only mentions from full members in internal channels, records them and ignores a repeat after a restart", async () => {
+    vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T0LOCKED");
+    const dir = await mkdtemp(`${tmpdir()}/t3-bridge-locked-`);
+    try {
+      const profile = { display_name: "Riza" };
+      const people: Record<string, unknown> = {
+        U1: { id: "U1", team_id: "T0LOCKED", profile },
+        UGUEST: { id: "UGUEST", team_id: "T0LOCKED", is_restricted: true, profile },
+        UOTHER: { id: "UOTHER", team_id: "T2", profile },
+      };
+      const channels: Record<string, unknown> = {
+        C1: { id: "C1", is_member: true, is_shared: false },
+        CSHARED: { id: "CSHARED", is_member: true, is_shared: true },
+      };
+      const boot = () => {
+        const made = setup({ dataDir: dir });
+        const internals = made.adapter as unknown as {
+          botUserId: string;
+          teamId: string;
+          web: { users: { info: unknown }; conversations: { info: unknown } };
+        };
+        internals.botUserId = "UBOT";
+        internals.teamId = "T0LOCKED";
+        internals.web.users.info = async ({ user }: { user: string }) => ({ user: people[user] });
+        internals.web.conversations.info = async ({ channel }: { channel: string }) => ({ channel: channels[channel] });
+        return made;
+      };
+      const mention = (extra: Record<string, unknown>) => ({
+        type: "app_mention",
+        channel: "C1",
+        user: "U1",
+        ts: "10.1",
+        text: "<@UBOT> hello there",
+        team: "T0LOCKED",
+        ...extra,
+      });
+
+      const first = boot();
+      await first.onMessage(mention({}));
+      await first.onMessage(mention({ ts: "10.2", user: "UGUEST" }));
+      await first.onMessage(mention({ ts: "10.3", user: "UOTHER" }));
+      await first.onMessage(mention({ ts: "10.4", channel: "CSHARED" }));
+      await first.onMessage(mention({ ts: "10.5", channel_type: "im" }));
+      await first.onMessage(mention({ ts: "10.6", type: "message" }));
+      await first.onMessage(mention({ ts: "10.7", text: "no mention" }));
+      await first.onMessage(mention({ ts: "10.8", team: "T2" }));
+      expect(first.inbound.map((message) => message.ref.ts)).toEqual(["10.1"]);
+
+      const text = await readFile(`${dir}/state/requests.jsonl`, "utf8");
+      const lines = text.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines.map((line) => [line.kind, line.event, line.reason ?? null])).toEqual([
+        ["received", "C1:10.1", null],
+        ["denied", "C1:10.2", "member"],
+        ["denied", "C1:10.3", "member"],
+        ["denied", "CSHARED:10.4", "channel"],
+        ["denied", "C1:10.5", "scope"],
+        ["denied", "C1:10.6", "scope"],
+        ["denied", "C1:10.7", "scope"],
+        ["denied", "C1:10.8", "scope"],
+      ]);
+      expect(text).not.toContain("hello");
+
+      const second = boot();
+      await second.onMessage(mention({}));
+      await second.onMessage(mention({ ts: "11.1" }));
+      expect(second.inbound.map((message) => message.ref.ts)).toEqual(["11.1"]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

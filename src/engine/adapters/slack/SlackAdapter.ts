@@ -1,5 +1,7 @@
 import { exportTool, locked, lockedBotUser, lockedTeam } from "../../locked.ts";
 import { fullMember, internalChannel } from "./access.ts";
+import { Ledger } from "./ledger.ts";
+import * as Path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { exportDirectory, exportHint, extractExports, readExports } from "./exports.ts";
 import { SocketModeClient } from "@slack/socket-mode";
@@ -158,6 +160,7 @@ export class SlackAdapter implements ChatAdapter {
   /** The workspace's members by name, for turning the agent's `@Name` into a mention. */
   private directory: { readonly names: Directory; readonly at: number } | null = null;
   private readonly seenEvents = new Map<string, number>();
+  private readonly ledger: Ledger | null;
   /** Questions by request, so the Answer button can build its modal. */
   private readonly questions = new Map<string, ReadonlyArray<Question>>();
   /** How far down its list of simpler layouts each kind of post had to go to be accepted. */
@@ -181,12 +184,14 @@ export class SlackAdapter implements ChatAdapter {
   /** Text already streamed into each open streaming message, to send only what is new. */
   private readonly streamed = new Map<string, string>();
 
-  constructor(tokens: SlackTokens, log: Logger, name: string, threaded = false) {
+  constructor(tokens: SlackTokens, log: Logger, name: string, threaded = false, dataDir: string | null = null) {
     this.tokens = tokens;
     this.log = log;
     this.name = name;
     this.threaded = threaded;
     this.web = new WebClient(tokens.botToken, { retryConfig: { retries: 3 } });
+    this.ledger = locked() && dataDir !== null ? new Ledger(Path.join(dataDir, "state", "requests.jsonl")) : null;
+    for (const event of this.ledger?.recentEvents(1000) ?? []) this.seenEvents.set(event, 0);
   }
 
   async start(handlers: AdapterHandlers): Promise<void> {
@@ -386,17 +391,25 @@ export class SlackAdapter implements ChatAdapter {
     const rawText = event.text ?? "";
     const mentionsBot = mention !== null && rawText.includes(mention);
     if (locked()) {
+      const deny = (reason: string) =>
+        this.ledger?.append("denied", eventKey, { channel: event.channel, user: event.user ?? null, reason });
       if (
         !mentionsBot ||
         isDirect ||
         event.type !== "app_mention" ||
         (event.team && event.team !== this.teamId)
       )
-        return;
+        return deny("scope");
       const user = await this.web.users.info({ user: event.user });
-      if (!fullMember(user.user, lockedTeam())) return;
+      if (!fullMember(user.user, lockedTeam())) return deny("member");
       const info = await this.web.conversations.info({ channel: event.channel });
-      if (!internalChannel(info.channel)) return;
+      if (!internalChannel(info.channel)) return deny("channel");
+      this.ledger?.append("received", eventKey, {
+        channel: event.channel,
+        thread: event.thread_ts ?? event.ts,
+        user: event.user,
+        files: event.files?.length ?? 0,
+      });
     }
     const text = (mention ? rawText.replaceAll(mention, "") : rawText).trim();
     const message: InboundMessage = {
@@ -815,6 +828,7 @@ export class SlackAdapter implements ChatAdapter {
     else running.delete(timestamp);
     if (running.size > 0) this.runningRequests.set(thread, running);
     else this.runningRequests.delete(thread);
+    this.ledger?.append("status", `${channel}:${timestamp}`, { status });
     if (previous !== null && previous !== status) {
       await this.web.reactions
         .remove({ channel, timestamp, name: RUN_REACTIONS[previous] })
