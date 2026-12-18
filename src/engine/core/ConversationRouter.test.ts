@@ -258,6 +258,29 @@ describe("ConversationRouter", () => {
     }
   });
 
+  it("opens a conversation for a direct message in locked mode only when direct messages are switched on", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    process.env.T3_BRIDGE_LOCKED_DIRECT = "1";
+    try {
+      const { router, opened } = await setup();
+      const direct = (text: string, ts: string): InboundMessage => ({ ...dm(text, ts), userId: "U77" });
+      await router.handleMessage(direct("Where is order 2?", "100.1"));
+      await router.handleMessage(direct("!stop", "200.1"));
+      await router.handleMessage(direct("!remember this", "300.1"));
+      await router.handleMessage({
+        ...direct("no mention in a channel", "400.1"),
+        conversation: { id: "C1", label: "#ops" },
+        ref: { channel: "C1", ts: "400.1" },
+        isDirect: false,
+      });
+      expect(opened).toEqual(["Where is order 2?"]);
+      await router.stop();
+    } finally {
+      delete process.env.T3_BRIDGE_LOCKED_TEAM;
+      delete process.env.T3_BRIDGE_LOCKED_DIRECT;
+    }
+  });
+
   it("still ignores people outside the list when it is not locked", async () => {
     const { router, opened } = await setup();
     await router.handleMessage({ ...dm("hello", "100.1"), userId: "U77" });
