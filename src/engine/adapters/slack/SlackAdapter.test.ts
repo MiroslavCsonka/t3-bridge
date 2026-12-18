@@ -847,6 +847,32 @@ describe("Slack thread exports", () => {
     }};
   }
 
+  it("uploads a PNG the agent saved in the thread folder and no image from anywhere else", async ({ onTestFinished }) => {
+    const { root, dir, cleanup } = await fixture();
+    onTestFinished(cleanup);
+    vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T1");
+    const { adapter, calls } = setup({ threaded: true });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    await writeFile(`${dir}/chart.png`, png);
+    await writeFile(`${root}/elsewhere.png`, png);
+    const image = (path: string) => ({
+      name: path.split("/").pop()!,
+      path,
+      load: async () => ({ bytes: png, mimeType: "image/png" }),
+    });
+    const reply = {
+      kind: "assistant" as const,
+      markdown: "Weekly totals Chart",
+      streaming: false,
+      images: [image(`${dir}/chart.png`), image(`${root}/elsewhere.png`)],
+    };
+    await adapter.upsert(thread, reply, null);
+    expect(calls.filter(c => c.method === "upload").map(c => c.args)).toEqual([{
+      channel_id: "C1", thread_ts: "123.45", initial_comment: "Requested files",
+      file_uploads: [{ filename: "chart.png", file: png }],
+    }]);
+  });
+
   it("uploads two files once on completion, leaving external links intact", async ({ onTestFinished }) => {
     const { dir, cleanup } = await fixture();
     onTestFinished(cleanup);

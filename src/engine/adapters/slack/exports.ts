@@ -14,7 +14,7 @@ export function exportDirectory(conversation: ConversationRef) {
 export function exportHint(conversation: ConversationRef) {
   const dir = exportDirectory(conversation);
   return dir
-    ? [`For Slack CSV or Markdown downloads, create ${dir} and save only requested exports directly there. Link them in your final answer as [label](absolute-path) for automatic upload. Pass this directory to delegates.`]
+    ? [`For Slack CSV, Markdown or PNG downloads, create ${dir} and save only requested exports directly there. Link them in your final answer as [label](absolute-path) for automatic upload. Pass this directory to delegates.`]
     : [];
 }
 
@@ -38,6 +38,12 @@ export function extractExports(markdown: string) {
   return { markdown: text, paths: [...paths] };
 }
 
+// The core takes local media links out of the text first, so a PNG export arrives as an image.
+export function exportImages(dir: string, images: ReadonlyArray<{ readonly path?: string }>) {
+  return images.flatMap(({ path }) =>
+    path !== undefined && Path.dirname(path) === dir && /\.png$/i.test(path) ? [path] : []);
+}
+
 // Reject the whole batch before calling Slack if any file is outside this thread or unsafe.
 export async function readExports(dir: string, paths: string[]) {
   if (paths.length > 10 || await realpath(dir) !== dir) throw new Error("Invalid export directory or count");
@@ -46,7 +52,7 @@ export async function readExports(dir: string, paths: string[]) {
   for (const path of paths) {
     const filename = Path.basename(path);
     if (Path.join(dir, filename) !== path || filename.startsWith(".") ||
-        /[\x00-\x1f\\]/.test(filename) || !/\.(csv|md)$/i.test(filename)) {
+        /[\x00-\x1f\\]/.test(filename) || !/\.(csv|md|png)$/i.test(filename)) {
       throw new Error("Invalid export path");
     }
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

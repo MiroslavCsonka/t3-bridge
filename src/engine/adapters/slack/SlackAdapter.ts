@@ -3,7 +3,7 @@ import { fullMember, internalChannel } from "./access.ts";
 import { Ledger } from "./ledger.ts";
 import * as Path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { exportDirectory, exportHint, extractExports, readExports } from "./exports.ts";
+import { exportDirectory, exportHint, exportImages, extractExports, readExports } from "./exports.ts";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import type { ProviderApprovalDecision } from "@t3tools/contracts";
@@ -912,8 +912,11 @@ export class SlackAdapter implements ChatAdapter {
   ): Promise<MessageRef> {
     const dir = exportDirectory(conversation);
     if (!dir || post.kind !== "assistant") return this.renderMessage(conversation, post, existing);
-    const { markdown, paths } = extractExports(post.markdown);
-    const ref = await this.renderMessage(conversation, { ...post, markdown }, existing);
+    const linked = extractExports(post.markdown);
+    const charts = exportImages(dir, post.images);
+    const paths = [...new Set([...linked.paths, ...charts])];
+    const images = post.images.filter(image => image.path === undefined || !charts.includes(image.path));
+    const ref = await this.renderMessage(conversation, { ...post, markdown: linked.markdown, images }, existing);
     if (post.streaming || !paths.length || ref.exports !== undefined) return ref;
     try {
       const file_uploads = await readExports(dir, paths);

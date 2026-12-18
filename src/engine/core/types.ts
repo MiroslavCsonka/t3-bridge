@@ -73,6 +73,7 @@ export type InboundAction =
 
 export interface ImageRef {
   readonly name: string;
+  readonly path?: string;
   readonly load: () => Promise<{ bytes: Buffer; mimeType: string }>;
 }
 

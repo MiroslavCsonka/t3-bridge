@@ -421,6 +421,7 @@ export class BotRuntime {
         this.state.sentMessages[messageId] !== undefined || this.options.isBridgeMessage(messageId),
       localFile: (path) => ({
         name: Path.basename(path),
+        path,
         load: () => readLocalFile(path),
       }),
       attachmentImage: (attachment) => ({
