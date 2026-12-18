@@ -192,7 +192,7 @@ describe("BotRuntime brought into a conversation", () => {
   });
 
   it("logs a greppable error and gives a plain reply when T3 cannot take the message", async () => {
-    const { runtime, replies, lines } = await setup({
+    const { runtime, replies, lines, statuses } = await setup({
       dispatchError: new Error("The bot's current thread is gone\nsomewhere"),
     });
     await runtime.handleMessage(mention("Look at this", "101.000", async () => []));
@@ -201,6 +201,7 @@ describe("BotRuntime brought into a conversation", () => {
     ]);
     expect(replies).toHaveLength(1);
     expect(replies[0]).not.toMatch(/T3|thread|pick one/i);
+    expect(statuses).toEqual(["101.000:failed"]);
     await runtime.stop();
   });
 });

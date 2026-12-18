@@ -1058,6 +1058,7 @@ export class BotRuntime {
       });
       if (recorded === null) this.recordActivity(failed);
       else this.state.activity = this.activity.map((entry) => (entry.id === recorded ? failed : entry));
+      await adapter.setRunStatus(message.ref, "failed", null, conversation.threadTs).catch(() => {});
       await adapter.reply(message, UNREACHABLE_REPLY);
     }
   }
