@@ -254,6 +254,9 @@ export class Engine {
     const launched = await this.t3.launchThread({
       commandId: CommandId.make(Crypto.randomUUID()),
       creationSource: "mobile",
+      ...(first !== undefined && first.attachments.length > 0
+        ? { threadId: ThreadId.make(`thread:project:${input.projectId}:${Crypto.randomUUID()}`) }
+        : {}),
       projectId: ProjectId.make(input.projectId),
       title: input.title.trim() || "Orchestrator",
       modelSelection,

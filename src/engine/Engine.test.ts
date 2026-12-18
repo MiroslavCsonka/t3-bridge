@@ -104,6 +104,23 @@ async function setup(world: World, botExtra: Partial<BotConfig> = {}) {
 
 const first = { messageId: "m-1", text: "hello", attachments: [] };
 
+describe("Engine opening a conversation thread", () => {
+  it("names the thread itself only when the first message carries uploads, as T3 requires", async () => {
+    const world: World = { projects: [project("p1")], threads: [thread("orchestrator", "p1")], archived: [] };
+    const { engine, launches } = await setup(world);
+    await engine.createConversationThread("bot-1", "Plain question", first);
+    await engine.createConversationThread("bot-1", "With a file", {
+      messageId: "m-2",
+      text: "what is this?",
+      attachments: [{ type: "file", id: "a-1", name: "manifest.yml", mimeType: "text/plain", sizeBytes: 727 }],
+    } as never);
+    const idOf = (title: string) =>
+      (launches as Array<{ title: string; threadId?: string }>).find((launch) => launch.title.includes(title))?.threadId;
+    expect(idOf("Plain question")).toBeUndefined();
+    expect(idOf("With a file")).toMatch(/^thread:project:p1:[0-9a-f-]{36}$/);
+  });
+});
+
 describe("Engine recovering the bot's orchestrator thread", () => {
   it("unarchives and re-pins an archived orchestrator, then opens the conversation like before", async () => {
     const world: World = {
