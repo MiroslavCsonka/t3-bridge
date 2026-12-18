@@ -157,7 +157,8 @@ export class SlackAdapter implements ChatAdapter {
   private readonly blockLevel = new Map<string, number>();
   /** Which "working" indicator this workspace accepts; null once both have been refused. */
   private sessionStatus: "agents" | "assistant" | null = "agents";
-  private readonly statusRefresh = new Map<string, NodeJS.Timeout>();
+  private readonly statusRefresh = new Map<string, { interval: NodeJS.Timeout; expiry: NodeJS.Timeout }>();
+  private readonly runningRequests = new Map<string, Set<string>>();
   /** Messages picked with "Send to …", waiting for the person to confirm in the modal. */
   private readonly pendingForwards = new Map<string, PendingForward>();
   /** Set once the workspace refuses canvases (free plan, disabled); long replies then stay in chat. */
@@ -282,8 +283,7 @@ export class SlackAdapter implements ChatAdapter {
   }
 
   async stop(): Promise<void> {
-    for (const timer of this.statusRefresh.values()) clearInterval(timer);
-    this.statusRefresh.clear();
+    for (const key of [...this.statusRefresh.keys()]) this.stopRefresh(key);
     const socket = this.socket;
     this.socket = null;
     if (socket !== null) {
@@ -774,6 +774,12 @@ export class SlackAdapter implements ChatAdapter {
     const channel = message.channel;
     const timestamp = message.ts;
     if (!channel || !timestamp) return;
+    const thread = `${channel}:${sessionThreadTs ?? timestamp}`;
+    const running = this.runningRequests.get(thread) ?? new Set<string>();
+    if (status === "running") running.add(timestamp);
+    else running.delete(timestamp);
+    if (running.size > 0) this.runningRequests.set(thread, running);
+    else this.runningRequests.delete(thread);
     if (previous !== null && previous !== status) {
       await this.web.reactions
         .remove({ channel, timestamp, name: RUN_REACTIONS[previous] })
@@ -784,7 +790,7 @@ export class SlackAdapter implements ChatAdapter {
       .catch((error: unknown) => {
         if (slackErrorCode(error) !== "already_reacted") throw error;
       });
-    await this.setWorking(channel, sessionThreadTs ?? timestamp, status === "running");
+    await this.setWorking(channel, sessionThreadTs ?? timestamp, this.runningRequests.has(thread));
   }
 
   /**
@@ -792,10 +798,9 @@ export class SlackAdapter implements ChatAdapter {
    * workspaces take agents.sessions.setStatus; older ones the assistant thread status, which
    * Slack clears after two minutes, so it is refreshed while the run lasts.
    */
-  private async setWorking(channel: string, threadTs: string, working: boolean) {
+  private async setWorking(channel: string, threadTs: string, working: boolean): Promise<void> {
     const key = `${channel}:${threadTs}`;
-    clearInterval(this.statusRefresh.get(key));
-    this.statusRefresh.delete(key);
+    this.stopRefresh(key);
     if (this.sessionStatus === "agents") {
       try {
         await this.web.apiCall("agents.sessions.setStatus", {
@@ -803,6 +808,7 @@ export class SlackAdapter implements ChatAdapter {
           thread_ts: threadTs,
           status: working ? "processing" : "active",
         });
+        if (this.runningRequests.has(key) !== working) return this.setWorking(channel, threadTs, !working);
         return;
       } catch (error) {
         if (!isUnsupported(error)) return this.log.warn(`[${this.name}] working status`, error);
@@ -818,19 +824,32 @@ export class SlackAdapter implements ChatAdapter {
       });
     try {
       await set(working ? "is working…" : "");
+      if (this.runningRequests.has(key) !== working) return this.setWorking(channel, threadTs, !working);
+      this.stopRefresh(key);
       if (working) {
-        const timer = setInterval(() => void set("is working…").catch(() => {}), 90_000);
-        timer.unref();
-        this.statusRefresh.set(key, timer);
+        const interval = setInterval(() => {
+          if (!this.runningRequests.has(key)) return this.stopRefresh(key);
+          void set("is working…")
+            .then(() => (this.runningRequests.has(key) ? undefined : set("")))
+            .catch(() => {});
+        }, 90_000);
+        interval.unref();
         // A run that never reports back must not refresh forever.
-        setTimeout(() => {
-          clearInterval(timer);
-          this.statusRefresh.delete(key);
-        }, 60 * 60_000).unref();
+        const expiry = setTimeout(() => this.stopRefresh(key), 60 * 60_000);
+        expiry.unref();
+        this.statusRefresh.set(key, { interval, expiry });
       }
     } catch (error) {
       if (isUnsupported(error)) this.sessionStatus = null;
     }
+  }
+
+  private stopRefresh(key: string) {
+    const refresh = this.statusRefresh.get(key);
+    if (refresh === undefined) return;
+    clearInterval(refresh.interval);
+    clearTimeout(refresh.expiry);
+    this.statusRefresh.delete(key);
   }
 
   async upsert(

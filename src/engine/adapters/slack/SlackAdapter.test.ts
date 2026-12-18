@@ -253,6 +253,66 @@ describe("SlackAdapter run status", () => {
     ]);
   });
 
+  it("leaves the thread idle when a slow running update lands after the run completed", async () => {
+    const { adapter, calls } = setup();
+    const web = (adapter as unknown as { web: { reactions: { add: (args: Record<string, unknown>) => Promise<unknown> } } }).web;
+    const add = web.reactions.add;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    web.reactions.add = async (args) => {
+      if (args.name === "eyes") await gate;
+      return add(args);
+    };
+    const message = { channel: "C1", ts: "7.2" };
+    const slow = adapter.setRunStatus(message, "running", null, "7.1");
+    await adapter.setRunStatus(message, "completed", "running", "7.1");
+    release();
+    await slow;
+    const statuses = calls.filter((call) => call.method === "agents.sessions.setStatus").map((call) => call.args.status);
+    expect(statuses.at(-1)).toBe("active");
+    expect(statuses).not.toContain("processing");
+  });
+
+  it("keeps the thread working while another request in it is still running", async () => {
+    const { adapter, calls } = setup();
+    await adapter.setRunStatus({ channel: "C1", ts: "8.1" }, "running", null, "8.1");
+    await adapter.setRunStatus({ channel: "C1", ts: "8.2" }, "running", null, "8.1");
+    await adapter.setRunStatus({ channel: "C1", ts: "8.1" }, "completed", "running", "8.1");
+    const last = () => calls.filter((call) => call.method === "agents.sessions.setStatus").at(-1)?.args.status;
+    expect(last()).toBe("processing");
+    await adapter.setRunStatus({ channel: "C1", ts: "8.2" }, "completed", "running", "8.1");
+    expect(last()).toBe("active");
+  });
+
+  it("stops refreshing the older working status once the run is over, even after two simultaneous updates", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, calls } = setup({ unsupportedMethods: ["agents.sessions.setStatus"] });
+      const message = { channel: "C1", ts: "9.2" };
+      await Promise.all([
+        adapter.setRunStatus(message, "running", null, "9.1"),
+        adapter.setRunStatus(message, "running", null, "9.1"),
+      ]);
+      await vi.advanceTimersByTimeAsync(200_000);
+      const working = () => calls.filter((call) => call.method === "assistant.threads.setStatus" && call.args.status !== "");
+      expect(working().length).toBeGreaterThan(2);
+      await adapter.setRunStatus(message, "completed", "running", "9.1");
+      const before = working().length;
+      expect(calls.filter((call) => call.method === "assistant.threads.setStatus").at(-1)?.args.status).toBe("");
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(working().length).toBe(before);
+      await adapter.setRunStatus(message, "running", "completed", "9.1");
+      await vi.advanceTimersByTimeAsync(59 * 60_000);
+      const late = working().length;
+      expect(late).toBeGreaterThan(before + 30);
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(working().length).toBeLessThanOrEqual(late + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("falls back to the assistant thread status, then gives up quietly", async () => {
     const legacy = setup({ unsupportedMethods: ["agents.sessions.setStatus"] });
     await legacy.adapter.setRunStatus({ channel: "D1", ts: "1" }, "running", null);

@@ -15,13 +15,16 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await FS.rm(dir, { recursive: true, force: true });
 });
 
-async function setup(options: { readonly dispatchError?: Error } = {}) {
+async function setup(
+  options: { readonly dispatchError?: Error; readonly duringDispatch?: (messageId: string) => Promise<void> } = {},
+) {
   const dataDir = await FS.mkdtemp(Path.join(OS.tmpdir(), "t3-bridge-runtime-"));
   dirs.push(dataDir);
   const memoryDir = Path.join(dataDir, "memory");
   const dispatched: Array<{ messageId: string; text: string; attachments: unknown[] }> = [];
   const uploaded: string[] = [];
   const replies: string[] = [];
+  const statuses: string[] = [];
   const posts: OutboundPost[] = [];
   const upserts: Array<{ post: OutboundPost; edit: boolean; threadTs: string | undefined }> = [];
   let postCount = 0;
@@ -39,6 +42,7 @@ async function setup(options: { readonly dispatchError?: Error } = {}) {
       attachments?: unknown[];
     }) => {
       if (options.dispatchError !== undefined) throw options.dispatchError;
+      if (command.type === "message.dispatch") await options.duringDispatch?.(command.messageId ?? "");
       if (command.type === "message.dispatch")
         dispatched.push({
           messageId: command.messageId ?? "",
@@ -62,7 +66,9 @@ async function setup(options: { readonly dispatchError?: Error } = {}) {
       postCount += 1;
       return existing ?? { ts: `posted-${postCount}` };
     },
-    setRunStatus: async () => {},
+    setRunStatus: async (message, status) => {
+      statuses.push(`${message.ts}:${status}`);
+    },
     reply: async (_message, text) => {
       replies.push(text);
     },
@@ -93,7 +99,7 @@ async function setup(options: { readonly dispatchError?: Error } = {}) {
     memoryDir: async () => memoryDir,
   });
   await runtime.start();
-  return { runtime, dispatched, uploaded, replies, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item) };
+  return { runtime, dispatched, uploaded, replies, statuses, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item) };
 }
 
 const alert: EarlierMessage = {
@@ -165,6 +171,23 @@ describe("BotRuntime brought into a conversation", () => {
       }),
     );
     expect(dispatched[0]!.text).toMatch(/\]\nLook at this$/);
+    await runtime.stop();
+  });
+
+  it("keeps a run's final status when the run ends before the dispatch call returns", async () => {
+    let feedNow: (item: unknown) => Promise<void> = async () => {};
+    const { runtime, statuses, feed } = await setup({
+      duringDispatch: (messageId) =>
+        feedNow({
+          kind: "event",
+          sequence: 50,
+          event: { type: "run.updated", payload: { id: "run-9", userMessageId: messageId, status: "completed" } },
+        }),
+    });
+    feedNow = feed;
+    await runtime.handleMessage(mention("Quick one", "101.000", async () => []));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(statuses).toEqual(["101.000:completed"]);
     await runtime.stop();
   });
 

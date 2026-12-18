@@ -1035,15 +1035,17 @@ export class BotRuntime {
           dispatchMode: { type: "queue_after_active" },
         });
       }
-      await adapter
-        .setRunStatus(message.ref, "running", null, conversation.threadTs)
-        .catch(() => {});
-      this.state.sentMessages[messageId] = {
-        ref: message.ref,
-        status: "running",
-        at: new Date().toISOString(),
-        conversation,
-      };
+      if ((this.state.sentMessages[messageId]?.status ?? null) === null) {
+        await adapter
+          .setRunStatus(message.ref, "running", null, conversation.threadTs)
+          .catch(() => {});
+        this.state.sentMessages[messageId] = {
+          ref: message.ref,
+          status: "running",
+          at: new Date().toISOString(),
+          conversation,
+        };
+      }
     } catch (error) {
       this.logUnreachable(error);
       const failed = newActivity({
