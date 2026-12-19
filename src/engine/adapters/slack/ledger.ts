@@ -27,6 +27,22 @@ export class Ledger {
     return [...events].slice(-limit);
   }
 
+  threads(): Set<string> {
+    const threads = new Set<string>();
+    let text = "";
+    try {
+      text = FS.readFileSync(this.file, "utf8");
+    } catch {
+      return threads;
+    }
+    for (const line of text.split("\n")) {
+      const entry = parse(line);
+      if (entry?.kind === "received" && entry.channel !== undefined && entry.thread !== undefined)
+        threads.add(`${entry.channel}:${entry.thread}`);
+    }
+    return threads;
+  }
+
   private tail(): string {
     try {
       const { size } = FS.statSync(this.file);
@@ -45,12 +61,18 @@ export class Ledger {
   }
 }
 
-function parse(line: string): { kind: string; event: string } | null {
+function parse(line: string): { kind: string; event: string; channel?: string; thread?: string } | null {
   try {
     const entry: unknown = JSON.parse(line);
     if (typeof entry !== "object" || entry === null) return null;
-    const { kind, event } = entry as { kind?: unknown; event?: unknown };
-    return typeof kind === "string" && typeof event === "string" ? { kind, event } : null;
+    const { kind, event, channel, thread } = entry as Record<string, unknown>;
+    if (typeof kind !== "string" || typeof event !== "string") return null;
+    return {
+      kind,
+      event,
+      ...(typeof channel === "string" ? { channel } : {}),
+      ...(typeof thread === "string" ? { thread } : {}),
+    };
   } catch {
     return null;
   }

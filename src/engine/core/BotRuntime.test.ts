@@ -330,6 +330,21 @@ describe("BotRuntime in locked mode", () => {
     expect(said(upserts)).toEqual(["The answer."]);
   });
 
+  it("tells the agent when a reply did not mention it and keeps its silence out of chat", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, upserts, dispatched, feed } = await setup();
+    await runtime.handleMessage(mention("What changed?", "210.000", async () => []));
+    await runtime.handleMessage({ ...mention("Thanks Sam!", "211.000", async () => []), mentionsBot: false });
+    expect(dispatched[0]!.text).not.toContain("did not mention you");
+    expect(dispatched[1]!.text).toContain("did not mention you");
+    expect(dispatched[1]!.text).toContain("NO_REPLY");
+    await feed(run("run-3", dispatched[1]!.messageId, "running"));
+    await feed(reply("c-1", "run-3", "NO_REPLY"));
+    await feed(run("run-3", dispatched[1]!.messageId, "completed"));
+    await settle();
+    expect(said(upserts)).toEqual([]);
+  });
+
   it("still posts every message as it is written when not locked", async () => {
     const { runtime, upserts, dispatched, feed } = await setup();
     await runtime.handleMessage(mention("What changed?", "201.000", async () => []));

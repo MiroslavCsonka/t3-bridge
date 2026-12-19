@@ -1025,6 +1025,9 @@ export class BotRuntime {
           : [`${message.replyTo === null ? "new thread" : "thread"} "${title}"`]),
         ...(this.bot.reminder && !locked() ? ["delegate via subagents, brief them from project memory"] : []),
         ...(locked() ? [] : [`on wake-ups that need nothing from the user, reply only ${SILENT_REPLY}`]),
+        ...(locked() && !message.isDirect && !message.mentionsBot
+          ? [`this reply did not mention you: answer only if it is plainly meant for you and not for another person, otherwise reply only ${SILENT_REPLY}`]
+          : []),
         ...(this.options.adapter.exportHint?.(conversation) ?? []),
         ...(!locked() && this.options.adapter.mentionHint ? [this.options.adapter.mentionHint] : []),
       ].join(" · ")}]\n`;

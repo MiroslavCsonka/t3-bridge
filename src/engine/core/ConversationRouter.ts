@@ -1,4 +1,4 @@
-import { locked, lockedDirect } from "../locked.ts";
+import { locked, lockedDirect, lockedReplies } from "../locked.ts";
 import * as Path from "node:path";
 
 import { readJson, writeJsonAtomic } from "../store.ts";
@@ -178,7 +178,7 @@ export class ConversationRouter {
 
   async handleMessage(message: InboundMessage): Promise<void> {
     if (locked() && (
-      !(message.isDirect ? lockedDirect() : message.mentionsBot) || STOP_COMMAND.test(message.text.trim()) ||
+      !(message.isDirect ? lockedDirect() : message.mentionsBot || lockedReplies()) || STOP_COMMAND.test(message.text.trim()) ||
       /^(?:[!\/](remember|forget|new)\b|new!)/i.test(message.text.trim()))) return;
     const key = this.keyOf(message);
     const record = this.state.conversations[key];

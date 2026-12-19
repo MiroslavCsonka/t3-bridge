@@ -1000,6 +1000,74 @@ describe("SlackAdapter locked mode", () => {
     }
   });
 
+  it("admits a reply without a mention only in a thread it was addressed in, keeps other chatter out of the record and shows no reaction on it", async () => {
+    vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T0LOCKED");
+    vi.stubEnv("T3_BRIDGE_LOCKED_REPLIES", "1");
+    const dir = await mkdtemp(`${tmpdir()}/t3-bridge-locked-`);
+    try {
+      const profile = { display_name: "Riza" };
+      const people: Record<string, unknown> = {
+        U1: { id: "U1", team_id: "T0LOCKED", profile },
+        UGUEST: { id: "UGUEST", team_id: "T0LOCKED", is_restricted: true, profile },
+      };
+      const boot = () => {
+        const made = setup({ dataDir: dir });
+        const internals = made.adapter as unknown as {
+          botUserId: string;
+          teamId: string;
+          web: { users: { info: unknown }; conversations: { info: unknown } };
+        };
+        internals.botUserId = "UBOT";
+        internals.teamId = "T0LOCKED";
+        internals.web.users.info = async ({ user }: { user: string }) => ({ user: people[user] });
+        internals.web.conversations.info = async () => ({ channel: { id: "C1", is_member: true, is_shared: false } });
+        return made;
+      };
+      const said = (extra: Record<string, unknown>) => ({
+        type: "message",
+        channel: "C1",
+        channel_type: "channel",
+        user: "U1",
+        ts: "30.1",
+        text: "send me the csv",
+        team: "T0LOCKED",
+        ...extra,
+      });
+
+      const first = boot();
+      await first.onMessage(said({ text: "<@UBOT> where is my order" }));
+      await first.onMessage(said({ type: "app_mention", text: "<@UBOT> where is my order" }));
+      await first.onMessage(said({ ts: "30.2", thread_ts: "30.1" }));
+      await first.onMessage(said({ ts: "30.3", thread_ts: "30.1", text: "<@U2> can you help" }));
+      await first.onMessage(said({ ts: "30.4", thread_ts: "30.1", user: "UGUEST" }));
+      await first.onMessage(said({ ts: "40.2", thread_ts: "40.1" }));
+      await first.onMessage(said({ ts: "50.1" }));
+      expect(first.inbound.map((message) => [message.ref.ts, message.mentionsBot])).toEqual([
+        ["30.1", true],
+        ["30.2", false],
+      ]);
+      await first.adapter.setRunStatus({ channel: "C1", ts: "30.1" }, "running", null);
+      await first.adapter.setRunStatus({ channel: "C1", ts: "30.2" }, "running", null, "30.1");
+      expect(first.calls.filter((call) => call.method === "reactions.add").map((call) => call.args.timestamp)).toEqual(["30.1"]);
+
+      const second = boot();
+      await second.onMessage(said({ ts: "30.5", thread_ts: "30.1" }));
+      expect(second.inbound.map((message) => message.ref.ts)).toEqual(["30.5"]);
+
+      const text = await readFile(`${dir}/state/requests.jsonl`, "utf8");
+      const lines = text.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines.filter((line) => line.kind !== "status").map((line) => [line.kind, line.event, line.reason ?? null])).toEqual([
+        ["received", "C1:30.1", null],
+        ["received", "C1:30.2", null],
+        ["denied", "C1:30.4", "member"],
+        ["received", "C1:30.5", null],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("lets the agent tag full members only when mentions are switched on, never a group or a channel", async () => {
     const profile = { display_name: "Riza" };
     const people: Record<string, unknown> = {

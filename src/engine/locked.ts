@@ -4,6 +4,7 @@ export const locked = (): boolean => process.env.T3_BRIDGE_LOCKED_TEAM !== undef
 export const lockedTeam = (): string | null => (locked() ? (setting("T3_BRIDGE_LOCKED_TEAM") ?? "") : null);
 export const lockedBotUser = (): string | null => setting("T3_BRIDGE_LOCKED_BOT_USER");
 export const lockedDirect = (): boolean => locked() && setting("T3_BRIDGE_LOCKED_DIRECT") === "1";
+export const lockedReplies = (): boolean => locked() && setting("T3_BRIDGE_LOCKED_REPLIES") === "1";
 export const lockedMentions = (): boolean => locked() && setting("T3_BRIDGE_LOCKED_MENTIONS") === "1";
 export const exportTool = (): string | null => setting("T3_BRIDGE_EXPORT_TOOL");
 

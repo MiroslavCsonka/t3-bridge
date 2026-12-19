@@ -1,4 +1,4 @@
-import { exportTool, locked, lockedBotUser, lockedDirect, lockedMentions, lockedTeam } from "../../locked.ts";
+import { exportTool, locked, lockedBotUser, lockedDirect, lockedMentions, lockedReplies, lockedTeam } from "../../locked.ts";
 import { fullMember, internalChannel } from "./access.ts";
 import { Ledger } from "./ledger.ts";
 import * as Path from "node:path";
@@ -161,6 +161,8 @@ export class SlackAdapter implements ChatAdapter {
   private directory: { readonly names: Directory; readonly at: number } | null = null;
   private readonly seenEvents = new Map<string, number>();
   private readonly ledger: Ledger | null;
+  private readonly answeredThreads: Set<string>;
+  private readonly quietRequests = new Set<string>();
   /** Questions by request, so the Answer button can build its modal. */
   private readonly questions = new Map<string, ReadonlyArray<Question>>();
   /** How far down its list of simpler layouts each kind of post had to go to be accepted. */
@@ -192,6 +194,7 @@ export class SlackAdapter implements ChatAdapter {
     this.web = new WebClient(tokens.botToken, { retryConfig: { retries: 3 } });
     this.ledger = locked() && dataDir !== null ? new Ledger(Path.join(dataDir, "state", "requests.jsonl")) : null;
     for (const event of this.ledger?.recentEvents(1000) ?? []) this.seenEvents.set(event, 0);
+    this.answeredThreads = this.ledger?.threads() ?? new Set<string>();
   }
 
   async start(handlers: AdapterHandlers): Promise<void> {
@@ -207,7 +210,7 @@ export class SlackAdapter implements ChatAdapter {
       );
     };
     socket.on(locked() ? "app_mention" : "message", receive);
-    if (lockedDirect()) socket.on("message", receive);
+    if (lockedDirect() || lockedReplies()) socket.on("message", receive);
     socket.on(
       "reaction_added",
       ({ ack, event }: { ack: () => Promise<void>; event: SlackReactionEvent }) => {
@@ -394,8 +397,16 @@ export class SlackAdapter implements ChatAdapter {
         this.ledger?.append("denied", eventKey, { channel: event.channel, user: event.user ?? null, reason });
       const direct =
         lockedDirect() && isDirect && event.type === "message" && event.channel.startsWith("D");
-      const mentioned = mentionsBot && !isDirect && event.type === "app_mention";
-      if ((!direct && !mentioned) || (event.team && event.team !== this.teamId)) return deny("scope");
+      const mentioned = mentionsBot && !isDirect && (event.type === "app_mention" || lockedReplies());
+      const chatter = lockedReplies() && !isDirect && !mentionsBot && event.type === "message";
+      const followUp =
+        chatter &&
+        event.thread_ts !== undefined &&
+        event.thread_ts !== event.ts &&
+        this.answeredThreads.has(`${event.channel}:${event.thread_ts}`) &&
+        mentionedIds(rawText).length === 0;
+      if (chatter && !followUp) return;
+      if ((!direct && !mentioned && !followUp) || (event.team && event.team !== this.teamId)) return deny("scope");
       const user = await this.web.users.info({ user: event.user });
       if (!fullMember(user.user, lockedTeam())) return deny("member");
       if (!direct) {
@@ -408,6 +419,8 @@ export class SlackAdapter implements ChatAdapter {
         user: event.user,
         files: event.files?.length ?? 0,
       });
+      this.answeredThreads.add(`${event.channel}:${event.thread_ts ?? event.ts}`);
+      if (followUp) this.quietRequests.add(eventKey);
     }
     const text = (mention ? rawText.replaceAll(mention, "") : rawText).trim();
     const message: InboundMessage = {
@@ -831,6 +844,12 @@ export class SlackAdapter implements ChatAdapter {
     const channel = message.channel;
     const timestamp = message.ts;
     if (!channel || !timestamp) return;
+    const request = `${channel}:${timestamp}`;
+    if (this.quietRequests.has(request)) {
+      this.ledger?.append("status", request, { status });
+      if (status !== "running") this.quietRequests.delete(request);
+      return;
+    }
     const thread = `${channel}:${sessionThreadTs ?? timestamp}`;
     const running = this.runningRequests.get(thread) ?? new Set<string>();
     if (status === "running") running.add(timestamp);

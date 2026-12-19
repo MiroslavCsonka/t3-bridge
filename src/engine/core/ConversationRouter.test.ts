@@ -258,6 +258,35 @@ describe("ConversationRouter", () => {
     }
   });
 
+  it("passes a reply without a mention on in locked mode only in a conversation it already has and when replies are switched on", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    try {
+      const { router, commands } = await setup();
+      const inThread = (text: string, ts: string, thread: string, mentionsBot: boolean): InboundMessage => ({
+        ...dm(text, ts),
+        conversation: { id: "C1", label: "#ops" },
+        ref: { channel: "C1", ts },
+        replyTo: ts === thread ? null : { channel: "C1", ts: thread },
+        userId: "U77",
+        isDirect: false,
+        mentionsBot,
+      });
+      const sent = () => commands.filter((command) => command.type === "message.dispatch").length;
+      await router.handleMessage(inThread("Where is order 1?", "100.1", "100.1", true));
+      await router.handleMessage(inThread("send me the csv", "100.2", "100.1", false));
+      expect(sent()).toBe(1);
+      process.env.T3_BRIDGE_LOCKED_REPLIES = "1";
+      await router.handleMessage(inThread("send me the csv", "100.3", "100.1", false));
+      expect(sent()).toBe(2);
+      await router.handleMessage(inThread("lunch?", "900.2", "900.1", false));
+      expect(sent()).toBe(2);
+      await router.stop();
+    } finally {
+      delete process.env.T3_BRIDGE_LOCKED_TEAM;
+      delete process.env.T3_BRIDGE_LOCKED_REPLIES;
+    }
+  });
+
   it("opens a conversation for a direct message in locked mode only when direct messages are switched on", async () => {
     process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
     process.env.T3_BRIDGE_LOCKED_DIRECT = "1";
