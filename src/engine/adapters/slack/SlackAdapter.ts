@@ -1,4 +1,4 @@
-import { exportTool, locked, lockedBotUser, lockedDirect, lockedMentions, lockedReplies, lockedTeam, lockedWatch, lockedWatchReply } from "../../locked.ts";
+import { exportTool, locked, lockedBotUser, lockedDirect, lockedMentions, lockedReplies, lockedTeam, lockedWatch, lockedWatchPeople, lockedWatchReply } from "../../locked.ts";
 import { fullMember, internalChannel } from "./access.ts";
 import { alertExcerpt, alertTopic } from "./alerts.ts";
 import { Ledger } from "./ledger.ts";
@@ -383,8 +383,9 @@ export class SlackAdapter implements ChatAdapter {
     const sender = event.user ?? event.bot_id ?? null;
     const deny = (reason: string) => this.ledger?.append("denied", eventKey, { channel: event.channel, user: sender, reason });
     if (event.team && event.team !== this.teamId) return deny("scope");
-    if (event.user !== undefined) {
-      const user = await this.web.users.info({ user: event.user });
+    const person = event.bot_id === undefined ? event.user : undefined;
+    if (person !== undefined) {
+      const user = await this.web.users.info({ user: person });
       if (!fullMember(user.user, lockedTeam())) return deny("member");
     }
     const info = await this.web.conversations.info({ channel: event.channel });
@@ -395,7 +396,7 @@ export class SlackAdapter implements ChatAdapter {
     this.alertTimes = this.alertTimes.filter((at) => now - at < 3_600_000);
     if (this.alertTimes.length >= 10) return deny("watch-limit");
     this.alertTimes.push(now);
-    const source = event.user !== undefined ? await this.userName(event.user) : (event.username ?? "an integration");
+    const source = person !== undefined ? await this.userName(person) : (event.username ?? "an integration");
     const target = lockedWatchReply() ?? event.channel;
     const topic = alertTopic(text.split("\n")[0] ?? text);
     const open = this.alertThreads.get(topic);
@@ -439,6 +440,7 @@ export class SlackAdapter implements ChatAdapter {
       lockedWatch().includes(event.channel) &&
       (event.thread_ts === undefined || event.thread_ts === event.ts) &&
       (event.subtype === undefined || event.subtype === "bot_message") &&
+      (event.bot_id !== undefined || lockedWatchPeople().includes(event.channel)) &&
       event.user !== this.botUserId &&
       !(this.botUserId && (event.text ?? "").includes(`<@${this.botUserId}>`))
     );

@@ -1109,6 +1109,12 @@ describe("SlackAdapter locked mode", () => {
       expect(off.inbound).toEqual([]);
 
       vi.stubEnv("T3_BRIDGE_LOCKED_WATCH", "CALERT, CSHARED");
+      const apps = boot();
+      await apps.onMessage(alert({ ts: "39.1", subtype: undefined, bot_id: undefined, user: "U1", text: "is checkout down?" }));
+      await apps.onMessage(alert({ ts: "39.2", subtype: undefined, user: "UAPP" }));
+      expect(apps.inbound.map((message) => [message.ref.ts, message.watched, message.userName])).toEqual([["39.2", true, "Uptime"]]);
+
+      vi.stubEnv("T3_BRIDGE_LOCKED_WATCH_PEOPLE", "CALERT");
       const here = boot();
       await here.onMessage(alert({}));
       await here.onMessage(alert({}));
@@ -1168,6 +1174,7 @@ describe("SlackAdapter locked mode", () => {
       const text = await readFile(`${dir}/state/requests.jsonl`, "utf8");
       const lines = text.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
       expect(lines.filter((line) => line.kind === "denied").map((line) => [line.event, line.reason])).toEqual([
+        ["CALERT:39.1", "scope"],
         ["CSHARED:40.7", "channel"],
         ["CALERT:40.8", "member"],
         ["CALERT:41.6", "watch-limit"],
