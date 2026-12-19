@@ -1,4 +1,4 @@
-import { exportTool, locked, lockedBotUser, lockedDirect, lockedTeam } from "../../locked.ts";
+import { exportTool, locked, lockedBotUser, lockedDirect, lockedMentions, lockedTeam } from "../../locked.ts";
 import { fullMember, internalChannel } from "./access.ts";
 import { Ledger } from "./ledger.ts";
 import * as Path from "node:path";
@@ -707,7 +707,18 @@ export class SlackAdapter implements ChatAdapter {
 
   /** The agent's `@Name`s as Slack mentions. */
   private async withMentions(markdown: string) {
-    if (locked()) return markdown.replace(/<(!|@)/g, "&lt;$1");
+    if (locked()) {
+      const escaped = markdown.replace(/<(!|@)/g, "&lt;$1");
+      if (!lockedMentions()) return escaped;
+      const members = new Set<string>();
+      for (const id of mentionedIds(markdown)) {
+        const info = await this.web.users.info({ user: id }).catch(() => null);
+        if (fullMember(info?.user, lockedTeam())) members.add(id);
+      }
+      return escaped.replace(/&lt;@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g, (whole, id: string) =>
+        members.has(id) ? `<@${id}>` : whole,
+      );
+    }
     if (!mayMention(markdown)) return markdown;
     return linkMentions(markdown, await this.memberDirectory());
   }

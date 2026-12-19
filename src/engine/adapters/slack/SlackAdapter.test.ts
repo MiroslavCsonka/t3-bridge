@@ -1000,6 +1000,41 @@ describe("SlackAdapter locked mode", () => {
     }
   });
 
+  it("lets the agent tag full members only when mentions are switched on, never a group or a channel", async () => {
+    const profile = { display_name: "Riza" };
+    const people: Record<string, unknown> = {
+      U1: { id: "U1", team_id: "T0LOCKED", profile },
+      UGUEST: { id: "UGUEST", team_id: "T0LOCKED", is_restricted: true, profile },
+    };
+    const said = async () => {
+      const { adapter, calls } = setup();
+      const internals = adapter as unknown as { web: { users: { info: unknown } } };
+      internals.web.users.info = async ({ user }: { user: string }) => {
+        if (people[user] === undefined) throw new Error("user_not_found");
+        return { user: people[user] };
+      };
+      await adapter.upsert(
+        dm,
+        {
+          kind: "assistant",
+          markdown: "<@U1> <@U1|Riza> <@UGUEST> <@UGONE> <!channel> <!subteam^S1> @Riza",
+          streaming: false,
+          images: [],
+        },
+        null,
+      );
+      return (calls[0]!.args.blocks as Array<{ text: string }>)[0]!.text;
+    };
+    try {
+      vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T0LOCKED");
+      expect(await said()).toBe("&lt;@U1> &lt;@U1|Riza> &lt;@UGUEST> &lt;@UGONE> &lt;!channel> &lt;!subteam^S1> @Riza");
+      vi.stubEnv("T3_BRIDGE_LOCKED_MENTIONS", "1");
+      expect(await said()).toBe("<@U1> <@U1> &lt;@UGUEST> &lt;@UGONE> &lt;!channel> &lt;!subteam^S1> @Riza");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("answers a direct message from a full member only when direct messages are switched on", async () => {
     vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T0LOCKED");
     vi.stubEnv("T3_BRIDGE_LOCKED_DIRECT", "1");
