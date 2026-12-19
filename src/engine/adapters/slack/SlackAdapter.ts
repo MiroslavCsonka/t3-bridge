@@ -389,11 +389,7 @@ export class SlackAdapter implements ChatAdapter {
     }
     const info = await this.web.conversations.info({ channel: event.channel });
     if (!internalChannel(info.channel)) return deny("channel");
-    const text = decodeSlackText(
-      [event.text, ...(event.attachments ?? []).map((attachment) => attachment.text ?? attachment.fallback)]
-        .filter(Boolean)
-        .join("\n"),
-    ).trim();
+    const text = decodeSlackText(slackMessageText(event as SlackThreadMessage)).trim();
     if (!text) return;
     const now = Date.now();
     this.alertTimes = this.alertTimes.filter((at) => now - at < 3_600_000);
@@ -401,7 +397,7 @@ export class SlackAdapter implements ChatAdapter {
     this.alertTimes.push(now);
     const source = event.user !== undefined ? await this.userName(event.user) : (event.username ?? "an integration");
     const target = lockedWatchReply() ?? event.channel;
-    const topic = alertTopic(text);
+    const topic = alertTopic(text.split("\n")[0] ?? text);
     const open = this.alertThreads.get(topic);
     const opened = open !== undefined && now - open.at < 21_600_000 ? open.ref : null;
     let ref = { channel: event.channel, ts: event.ts };

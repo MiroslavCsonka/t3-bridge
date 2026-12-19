@@ -1,5 +1,5 @@
 const STATE_WORDS =
-  /\b(failed|failing|failure|recovered|recovery|resolved|firing|triggered|degraded|restored|down|up|ok|alert|check)\b/g;
+  /\b(failed|failing|failure|passed|passing|recovered|recovery|resolved|firing|triggered|degraded|restored|timed out|error|disabled|down|up|ok|alert|check)\b/g;
 
 export function alertTopic(text: string): string {
   return text

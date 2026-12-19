@@ -1136,6 +1136,18 @@ describe("SlackAdapter locked mode", () => {
       for (let index = 0; index < 8; index += 1) await here.onMessage(alert({ ts: `41.${index}`, text: `Check failed: job ${"abcdefgh"[index]} uptime` }));
       expect(here.inbound).toHaveLength(10);
 
+      const cards = boot();
+      const card = (ts: string, title: string, text?: string) =>
+        alert({ ts, text: "", attachments: [{ title, title_link: "https://example.com/queries/12", text }] });
+      await cards.onMessage(card("42.1", "Check Failing: Unfulfilled orders", "3 rows"));
+      await cards.onMessage(card("42.2", "Check Failing: Missing stock levels", "3 rows"));
+      await cards.onMessage(card("42.3", "Check Passing: Unfulfilled orders"));
+      expect(cards.inbound.map((message) => [message.ref.ts, message.replyTo?.ts ?? null, message.text])).toEqual([
+        ["42.1", null, "Check Failing: Unfulfilled orders (https://example.com/queries/12)\n3 rows"],
+        ["42.2", null, "Check Failing: Missing stock levels (https://example.com/queries/12)\n3 rows"],
+        ["42.3", "42.1", "Check Passing: Unfulfilled orders (https://example.com/queries/12)"],
+      ]);
+
       vi.stubEnv("T3_BRIDGE_LOCKED_WATCH_REPLY", "CQUIET");
       const there = boot();
       await there.onMessage(alert({ ts: "50.1" }));

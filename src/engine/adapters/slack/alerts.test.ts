@@ -10,6 +10,9 @@ describe("alertTopic", () => {
     expect(recovered).toBe(failed);
     expect(alertTopic("Check failed: SHOP SITE uptime (Netlify)")).not.toBe(failed);
     expect(alertTopic("12345 <https://example.com|link>")).toBe("");
+    expect(alertTopic("Check Passing: Unfulfilled orders (https://example.com/queries/12)")).toBe(
+      alertTopic("Check Timed Out: Unfulfilled orders (https://example.com/queries/12)"),
+    );
   });
 });
 
