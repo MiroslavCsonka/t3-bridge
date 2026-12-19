@@ -345,6 +345,21 @@ describe("BotRuntime in locked mode", () => {
     expect(said(upserts)).toEqual([]);
   });
 
+  it("tells the agent an alert came from a watched channel and that it may stay silent", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, dispatched } = await setup();
+    await runtime.handleMessage({
+      ...mention("Check failed: shop uptime", "220.000", async () => []),
+      mentionsBot: false,
+      watched: true,
+      replyTo: null,
+    });
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]!.text).toContain("alert from a watched channel");
+    expect(dispatched[0]!.text).toContain("NO_REPLY");
+    expect(dispatched[0]!.text).not.toContain("did not mention you");
+  });
+
   it("still posts every message as it is written when not locked", async () => {
     const { runtime, upserts, dispatched, feed } = await setup();
     await runtime.handleMessage(mention("What changed?", "201.000", async () => []));

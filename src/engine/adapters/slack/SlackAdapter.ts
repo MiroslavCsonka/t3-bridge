@@ -1,5 +1,6 @@
-import { exportTool, locked, lockedBotUser, lockedDirect, lockedMentions, lockedReplies, lockedTeam } from "../../locked.ts";
+import { exportTool, locked, lockedBotUser, lockedDirect, lockedMentions, lockedReplies, lockedTeam, lockedWatch, lockedWatchReply } from "../../locked.ts";
 import { fullMember, internalChannel } from "./access.ts";
+import { alertExcerpt, alertTopic } from "./alerts.ts";
 import { Ledger } from "./ledger.ts";
 import * as Path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -123,6 +124,7 @@ interface SlackEventMessage {
   channel_type?: string;
   user?: string;
   bot_id?: string;
+  username?: string;
   text?: string;
   ts: string;
   thread_ts?: string;
@@ -163,6 +165,8 @@ export class SlackAdapter implements ChatAdapter {
   private readonly ledger: Ledger | null;
   private readonly answeredThreads: Set<string>;
   private readonly quietRequests = new Set<string>();
+  private readonly alertThreads = new Map<string, { ref: { channel: string; ts: string }; at: number }>();
+  private alertTimes: number[] = [];
   /** Questions by request, so the Answer button can build its modal. */
   private readonly questions = new Map<string, ReadonlyArray<Question>>();
   /** How far down its list of simpler layouts each kind of post had to go to be accepted. */
@@ -210,7 +214,7 @@ export class SlackAdapter implements ChatAdapter {
       );
     };
     socket.on(locked() ? "app_mention" : "message", receive);
-    if (lockedDirect() || lockedReplies()) socket.on("message", receive);
+    if (lockedDirect() || lockedReplies() || lockedWatch().length > 0) socket.on("message", receive);
     socket.on(
       "reaction_added",
       ({ ack, event }: { ack: () => Promise<void>; event: SlackReactionEvent }) => {
@@ -372,7 +376,80 @@ export class SlackAdapter implements ChatAdapter {
     return message?.text ?? null;
   }
 
+  private async onAlert(event: SlackEventMessage) {
+    const eventKey = `${event.channel}:${event.ts}`;
+    if (this.seenEvents.has(eventKey)) return;
+    this.seenEvents.set(eventKey, Date.now());
+    const sender = event.user ?? event.bot_id ?? null;
+    const deny = (reason: string) => this.ledger?.append("denied", eventKey, { channel: event.channel, user: sender, reason });
+    if (event.team && event.team !== this.teamId) return deny("scope");
+    if (event.user !== undefined) {
+      const user = await this.web.users.info({ user: event.user });
+      if (!fullMember(user.user, lockedTeam())) return deny("member");
+    }
+    const info = await this.web.conversations.info({ channel: event.channel });
+    if (!internalChannel(info.channel)) return deny("channel");
+    const text = decodeSlackText(
+      [event.text, ...(event.attachments ?? []).map((attachment) => attachment.text ?? attachment.fallback)]
+        .filter(Boolean)
+        .join("\n"),
+    ).trim();
+    if (!text) return;
+    const now = Date.now();
+    this.alertTimes = this.alertTimes.filter((at) => now - at < 3_600_000);
+    if (this.alertTimes.length >= 10) return deny("watch-limit");
+    this.alertTimes.push(now);
+    const source = event.user !== undefined ? await this.userName(event.user) : (event.username ?? "an integration");
+    const target = lockedWatchReply() ?? event.channel;
+    const topic = alertTopic(text);
+    const open = this.alertThreads.get(topic);
+    const opened = open !== undefined && now - open.at < 21_600_000 ? open.ref : null;
+    let ref = { channel: event.channel, ts: event.ts };
+    if (target !== event.channel) {
+      const link = await this.permalink(ref);
+      const posted = await this.web.chat.postMessage({
+        channel: target,
+        ...(opened === null ? {} : { thread_ts: opened.ts }),
+        text:
+          opened === null
+            ? `Alert in <#${event.channel}> from ${source}: ${alertExcerpt(text)}${link ? `\n<${link}|Open the alert>` : ""}`
+            : `Follow-up alert: ${alertExcerpt(text)}`,
+      });
+      if (!posted.ts) return;
+      ref = { channel: target, ts: posted.ts };
+    }
+    if (opened === null) this.alertThreads.set(topic, { ref, at: now });
+    const thread = opened?.ts ?? ref.ts;
+    this.ledger?.append("received", `${ref.channel}:${ref.ts}`, { channel: ref.channel, thread, user: sender, files: 0 });
+    this.answeredThreads.add(`${ref.channel}:${thread}`);
+    this.quietRequests.add(`${ref.channel}:${ref.ts}`);
+    await this.handlers?.onMessage({
+      conversation: { id: ref.channel, label: `<#${ref.channel}>`, meta: {} },
+      ref,
+      userId: sender ?? "alert",
+      userName: source,
+      isDirect: false,
+      mentionsBot: false,
+      watched: true,
+      text,
+      files: [],
+      replyTo: opened,
+    });
+  }
+
+  private watches(event: SlackEventMessage) {
+    return (
+      event.type === "message" &&
+      lockedWatch().includes(event.channel) &&
+      (event.thread_ts === undefined || event.thread_ts === event.ts) &&
+      (event.subtype === undefined || event.subtype === "bot_message") &&
+      event.user !== this.botUserId &&
+      !(this.botUserId && (event.text ?? "").includes(`<@${this.botUserId}>`))
+    );
+  }
+
   private async onMessage(event: SlackEventMessage) {
+    if (this.watches(event)) return this.onAlert(event);
     if (event.bot_id || !event.user || event.user === this.botUserId) return;
     if (
       event.subtype !== undefined &&

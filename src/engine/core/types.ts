@@ -34,6 +34,7 @@ export interface InboundMessage {
   readonly isDirect: boolean;
   /** In a shared channel, strangers only get an answer when they address the bot. */
   readonly mentionsBot: boolean;
+  readonly watched?: boolean;
   readonly text: string;
   readonly files: ReadonlyArray<InboundFile>;
   /** The message or thread this one replies to; for a reply to the bot's own post, that post. */

@@ -1068,6 +1068,109 @@ describe("SlackAdapter locked mode", () => {
     }
   });
 
+  it("starts a run for an alert in a watched channel, keeps a check and its recovery in one thread, and can answer in another channel", async () => {
+    vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T0LOCKED");
+    const dir = await mkdtemp(`${tmpdir()}/t3-bridge-locked-`);
+    try {
+      const profile = { display_name: "Riza" };
+      const people: Record<string, unknown> = {
+        U1: { id: "U1", team_id: "T0LOCKED", profile },
+        UGUEST: { id: "UGUEST", team_id: "T0LOCKED", is_restricted: true, profile },
+      };
+      const boot = () => {
+        const made = setup({ dataDir: dir });
+        const internals = made.adapter as unknown as {
+          botUserId: string;
+          teamId: string;
+          web: { users: { info: unknown }; conversations: { info: unknown } };
+        };
+        internals.botUserId = "UBOT";
+        internals.teamId = "T0LOCKED";
+        internals.web.users.info = async ({ user }: { user: string }) => ({ user: people[user] });
+        internals.web.conversations.info = async ({ channel }: { channel: string }) => ({
+          channel: { id: channel, is_member: true, is_shared: channel === "CSHARED" },
+        });
+        return made;
+      };
+      const alert = (extra: Record<string, unknown>) => ({
+        type: "message",
+        subtype: "bot_message",
+        channel: "CALERT",
+        channel_type: "channel",
+        bot_id: "B1",
+        username: "Uptime",
+        ts: "40.1",
+        text: "Check failed: SHOP API uptime [2026-07-07 13:12:59]",
+        ...extra,
+      });
+
+      const off = boot();
+      await off.onMessage(alert({}));
+      expect(off.inbound).toEqual([]);
+
+      vi.stubEnv("T3_BRIDGE_LOCKED_WATCH", "CALERT, CSHARED");
+      const here = boot();
+      await here.onMessage(alert({}));
+      await here.onMessage(alert({}));
+      await here.onMessage(alert({ ts: "40.2", text: "Check recovered: SHOP API uptime [2026-07-07 13:40:29]" }));
+      await here.onMessage(alert({ ts: "40.3", text: "", attachments: [{ fallback: "Check failed: SHOP SITE uptime" }] }));
+      await here.onMessage(alert({ ts: "40.4", thread_ts: "40.1", text: "a reply under the alert" }));
+      await here.onMessage(alert({ ts: "40.5", user: "UBOT", text: "the bot's own post" }));
+      await here.onMessage(alert({ ts: "40.6", channel: "C1" }));
+      await here.onMessage(alert({ ts: "40.7", channel: "CSHARED" }));
+      await here.onMessage(alert({ ts: "40.8", subtype: undefined, bot_id: undefined, user: "UGUEST", text: "is checkout down?" }));
+      await here.onMessage(alert({ ts: "40.9", subtype: undefined, bot_id: undefined, user: "U1", text: "is checkout down?" }));
+      expect(
+        here.inbound.map((message) => [message.ref.ts, message.watched, message.replyTo?.ts ?? null, message.userName, message.text]),
+      ).toEqual([
+        ["40.1", true, null, "Uptime", "Check failed: SHOP API uptime [2026-07-07 13:12:59]"],
+        ["40.2", true, "40.1", "Uptime", "Check recovered: SHOP API uptime [2026-07-07 13:40:29]"],
+        ["40.3", true, null, "Uptime", "Check failed: SHOP SITE uptime"],
+        ["40.9", true, null, "Riza", "is checkout down?"],
+      ]);
+      expect(here.inbound.every((message) => message.conversation.id === "CALERT" && !message.mentionsBot)).toBe(true);
+      expect(here.calls.filter((call) => call.method === "postMessage")).toEqual([]);
+      await here.adapter.setRunStatus({ channel: "CALERT", ts: "40.1" }, "running", null);
+      expect(here.calls.filter((call) => call.method === "reactions.add")).toEqual([]);
+
+      for (let index = 0; index < 8; index += 1) await here.onMessage(alert({ ts: `41.${index}`, text: `Check failed: job ${"abcdefgh"[index]} uptime` }));
+      expect(here.inbound).toHaveLength(10);
+
+      vi.stubEnv("T3_BRIDGE_LOCKED_WATCH_REPLY", "CQUIET");
+      const there = boot();
+      await there.onMessage(alert({ ts: "50.1" }));
+      await there.onMessage(alert({ ts: "50.2", text: "Check recovered: SHOP API uptime [2026-07-07 13:40:29]" }));
+      const posts = there.calls.filter((call) => call.method === "postMessage").map((call) => call.args);
+      expect(posts).toEqual([
+        {
+          channel: "CQUIET",
+          text: "Alert in <#CALERT> from Uptime: Check failed: SHOP API uptime [2026-07-07 13:12:59]\n<https://x.slack.com/archives/C1/p1|Open the alert>",
+        },
+        { channel: "CQUIET", thread_ts: "1.000", text: "Follow-up alert: Check recovered: SHOP API uptime [2026-07-07 13:40:29]" },
+      ]);
+      expect(there.inbound.map((message) => [message.conversation.id, message.ref.channel, message.ref.ts, message.replyTo?.ts ?? null])).toEqual([
+        ["CQUIET", "CQUIET", "1.000", null],
+        ["CQUIET", "CQUIET", "2.000", "1.000"],
+      ]);
+
+      const text = await readFile(`${dir}/state/requests.jsonl`, "utf8");
+      const lines = text.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines.filter((line) => line.kind === "denied").map((line) => [line.event, line.reason])).toEqual([
+        ["CSHARED:40.7", "channel"],
+        ["CALERT:40.8", "member"],
+        ["CALERT:41.6", "watch-limit"],
+        ["CALERT:41.7", "watch-limit"],
+      ]);
+      expect(lines.filter((line) => line.kind === "received").slice(-2).map((line) => [line.event, line.thread])).toEqual([
+        ["CQUIET:1.000", "1.000"],
+        ["CQUIET:2.000", "1.000"],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("lets the agent tag full members only when mentions are switched on, never a group or a channel", async () => {
     const profile = { display_name: "Riza" };
     const people: Record<string, unknown> = {

@@ -5,6 +5,14 @@ export const lockedTeam = (): string | null => (locked() ? (setting("T3_BRIDGE_L
 export const lockedBotUser = (): string | null => setting("T3_BRIDGE_LOCKED_BOT_USER");
 export const lockedDirect = (): boolean => locked() && setting("T3_BRIDGE_LOCKED_DIRECT") === "1";
 export const lockedReplies = (): boolean => locked() && setting("T3_BRIDGE_LOCKED_REPLIES") === "1";
+export const lockedWatch = (): string[] =>
+  locked()
+    ? (setting("T3_BRIDGE_LOCKED_WATCH") ?? "")
+        .split(",")
+        .map((channel) => channel.trim())
+        .filter((channel) => /^[CG][A-Z0-9]+$/.test(channel))
+    : [];
+export const lockedWatchReply = (): string | null => (locked() ? setting("T3_BRIDGE_LOCKED_WATCH_REPLY") : null);
 export const lockedMentions = (): boolean => locked() && setting("T3_BRIDGE_LOCKED_MENTIONS") === "1";
 export const exportTool = (): string | null => setting("T3_BRIDGE_EXPORT_TOOL");
 

@@ -287,6 +287,28 @@ describe("ConversationRouter", () => {
     }
   });
 
+  it("opens a conversation for an alert the adapter marked as watched, without a mention", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    try {
+      const { router, opened } = await setup();
+      const posted = (text: string, ts: string, watched: boolean): InboundMessage => ({
+        ...dm(text, ts),
+        conversation: { id: "CALERT", label: "#alerts" },
+        ref: { channel: "CALERT", ts },
+        userId: "B1",
+        isDirect: false,
+        mentionsBot: false,
+        ...(watched ? { watched: true } : {}),
+      });
+      await router.handleMessage(posted("Somebody chatting", "100.1", false));
+      await router.handleMessage(posted("Check failed: shop uptime", "200.1", true));
+      expect(opened).toEqual(["Check failed: shop uptime"]);
+      await router.stop();
+    } finally {
+      delete process.env.T3_BRIDGE_LOCKED_TEAM;
+    }
+  });
+
   it("opens a conversation for a direct message in locked mode only when direct messages are switched on", async () => {
     process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
     process.env.T3_BRIDGE_LOCKED_DIRECT = "1";

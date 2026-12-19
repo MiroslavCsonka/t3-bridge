@@ -957,6 +957,7 @@ export class BotRuntime {
     if (
       !message.isDirect &&
       !message.mentionsBot &&
+      message.watched !== true &&
       !this.isReplyToBot(message.replyTo) &&
       !this.continuesSession(message)
     )
@@ -1025,7 +1026,10 @@ export class BotRuntime {
           : [`${message.replyTo === null ? "new thread" : "thread"} "${title}"`]),
         ...(this.bot.reminder && !locked() ? ["delegate via subagents, brief them from project memory"] : []),
         ...(locked() ? [] : [`on wake-ups that need nothing from the user, reply only ${SILENT_REPLY}`]),
-        ...(locked() && !message.isDirect && !message.mentionsBot
+        ...(locked() && message.watched === true
+          ? [`this is an alert from a watched channel and nobody asked you: say briefly what it most likely is and what to check, or reply only ${SILENT_REPLY} if you have nothing useful to add`]
+          : []),
+        ...(locked() && message.watched !== true && !message.isDirect && !message.mentionsBot
           ? [`this reply did not mention you: answer only if it is plainly meant for you and not for another person, otherwise reply only ${SILENT_REPLY}`]
           : []),
         ...(this.options.adapter.exportHint?.(conversation) ?? []),

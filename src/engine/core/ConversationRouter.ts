@@ -178,7 +178,7 @@ export class ConversationRouter {
 
   async handleMessage(message: InboundMessage): Promise<void> {
     if (locked() && (
-      !(message.isDirect ? lockedDirect() : message.mentionsBot || lockedReplies()) || STOP_COMMAND.test(message.text.trim()) ||
+      !(message.isDirect ? lockedDirect() : message.mentionsBot || message.watched === true || lockedReplies()) || STOP_COMMAND.test(message.text.trim()) ||
       /^(?:[!\/](remember|forget|new)\b|new!)/i.test(message.text.trim()))) return;
     const key = this.keyOf(message);
     const record = this.state.conversations[key];
@@ -186,7 +186,8 @@ export class ConversationRouter {
       record === undefined &&
       !this.sessions.has(key) &&
       !message.isDirect &&
-      !message.mentionsBot
+      !message.mentionsBot &&
+      message.watched !== true
     )
       return;
     if (
