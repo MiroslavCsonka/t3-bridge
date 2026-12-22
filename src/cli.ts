@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 
 import { runAnnounce } from "./engine/announceClient.ts";
 import { ControlServer, tailnetAddresses } from "./engine/api/ControlServer.ts";
+import { InboxSocket } from "./engine/api/InboxSocket.ts";
 import { Engine } from "./engine/Engine.ts";
 import * as Service from "./engine/service.ts";
 import { FileSecretStore, readJson, writeJsonAtomic, type BridgeConfig } from "./engine/store.ts";
@@ -96,6 +97,8 @@ async function run() {
   });
   const config = await engine.start();
   await server.start(config.controlPort);
+  const inbox = process.env.T3_BRIDGE_INBOX_SOCKET ? new InboxSocket(engine) : null;
+  await inbox?.start(process.env.T3_BRIDGE_INBOX_SOCKET!);
   if (!flags.service) {
     printLinks(config);
     if (!Service.isInstalled()) console.log("\nTo keep it running after you close this terminal: npx t3-bridge install");
@@ -104,6 +107,7 @@ async function run() {
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
+    await inbox?.stop();
     await server.stop();
     // Saving bot state is async; exit only once it is on disk so nothing is posted twice.
     await engine.stop();

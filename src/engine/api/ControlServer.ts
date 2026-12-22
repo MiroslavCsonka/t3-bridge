@@ -27,13 +27,19 @@ const MIME: Record<string, string> = {
 
 const TAILNET_RETRY_MS = 30_000;
 
-class HttpError extends Error {
+export class HttpError extends Error {
   readonly status: number;
 
   constructor(status: number, message: string) {
     super(message);
     this.status = status;
   }
+}
+
+export function statusOf(error: unknown): number {
+  if (error instanceof HttpError) return error.status;
+  if (error instanceof NotFoundError) return 404;
+  return error instanceof RefusedError ? 400 : 500;
 }
 
 /** Tailscale hands out addresses in 100.64.0.0/10; the control panel listens there and on loopback only. */
@@ -149,14 +155,7 @@ export class ControlServer {
         url.pathname === "/" ? "index.html" : url.pathname.slice(1),
       );
     } catch (error) {
-      const status =
-        error instanceof HttpError
-          ? error.status
-          : error instanceof NotFoundError
-            ? 404
-            : error instanceof RefusedError
-              ? 400
-              : 500;
+      const status = statusOf(error);
       const message = error instanceof Error ? error.message : String(error);
       if (status === 500)
         this.options.engine.log.warn(`Control API ${request.method} ${url.pathname}`, error);
@@ -265,7 +264,7 @@ function requireParam(url: URL, name: string) {
   return value;
 }
 
-async function readBody(request: Http.IncomingMessage): Promise<unknown> {
+export async function readBody(request: Http.IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -281,7 +280,7 @@ async function readBody(request: Http.IncomingMessage): Promise<unknown> {
   }
 }
 
-function sendJson(response: Http.ServerResponse, status: number, value: unknown) {
+export function sendJson(response: Http.ServerResponse, status: number, value: unknown) {
   response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(value));
 }

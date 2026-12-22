@@ -92,9 +92,26 @@ export interface ThreadSummary {
   readonly updatedAt: string;
 }
 
+export interface AskRequest {
+  readonly messageId: string;
+  readonly text: string;
+  /** Leave out to open a new thread, named by `title`. */
+  readonly threadId?: string;
+  readonly title?: string;
+}
+
+export interface Answer {
+  readonly threadId: string;
+  readonly state: "running" | "completed" | "failed";
+  readonly text: string | null;
+}
+
+const FINISHED_RUNS: ReadonlySet<string> = new Set(["completed", "interrupted", "failed", "cancelled", "rolled_back"]);
+
 const botSecret = (botId: string, name: string) => `bot.${botId}.${name}`;
 
 const DEFAULT_SETTLE_AFTER_DAYS = 7;
+const MAX_BRIDGE_MESSAGES = 5000;
 
 const PLATFORM_LABELS: Record<Platform, string> = {
   slack: "Slack",
@@ -108,6 +125,8 @@ export class Engine {
   t3!: T3Client;
   private readonly bots = new Map<string, BotRuntime | ConversationRouter>();
   private bridgeMessages = new Set<string>();
+  private asked: Record<string, string> = {};
+  private readonly asking = new Map<string, Promise<{ threadId: string }>>();
 
   private readonly options: EngineOptions;
 
@@ -121,12 +140,17 @@ export class Engine {
     return Path.join(this.options.dataDir, "bridge-messages.json");
   }
 
+  private get askedFile() {
+    return Path.join(this.options.dataDir, "asked.json");
+  }
+
   async start(): Promise<BridgeConfig> {
     const config = await this.config.load({
       ...(this.options.controlPort === undefined ? {} : { controlPort: this.options.controlPort }),
       t3: this.options.t3Defaults ?? {},
     });
     this.bridgeMessages = new Set((await readJson<string[]>(this.bridgeMessagesFile)) ?? []);
+    this.asked = (await readJson<Record<string, string>>(this.askedFile)) ?? {};
     const credentials = await makeLocalCredentials(config.t3, this.options.secrets);
     this.t3 = new T3Client(credentials, this.log);
     this.t3.start();
@@ -335,7 +359,7 @@ export class Engine {
 
   private async rememberBridgeMessage(messageId: string) {
     this.bridgeMessages.add(messageId);
-    await writeJsonAtomic(this.bridgeMessagesFile, [...this.bridgeMessages].slice(-500));
+    await writeJsonAtomic(this.bridgeMessagesFile, [...this.bridgeMessages].slice(-MAX_BRIDGE_MESSAGES));
   }
 
   // ── bots ────────────────────────────────────────────────────────────────
@@ -639,6 +663,79 @@ export class Engine {
       ...(slackThreadTs === "" ? {} : { slackThreadTs }),
       dryRun: input.dryRun === true,
     });
+  }
+
+  /**
+   * Sends a message from another program on this computer to a T3 thread, or to a new one. Neither
+   * the message nor its answer is posted in chat: the caller reads the answer and may `announce` it.
+   * Asking again with the same message id returns the same thread, so a caller can retry safely.
+   */
+  async ask(botId: string, input: Partial<AskRequest>): Promise<{ threadId: string }> {
+    const messageId = text(input.messageId);
+    const message = typeof input.text === "string" ? input.text.trim() : "";
+    if (messageId === "" || message === "") throw new RefusedError("Ask needs a message id and some text.");
+    const known = this.asked[messageId];
+    if (known !== undefined) return { threadId: known };
+    const running = this.asking.get(messageId);
+    if (running !== undefined) return running;
+    const work = this.sendAsk(this.botConfig(botId), messageId, message, text(input.threadId), text(input.title));
+    this.asking.set(messageId, work);
+    try {
+      return await work;
+    } finally {
+      this.asking.delete(messageId);
+    }
+  }
+
+  private async sendAsk(bot: BotConfig, messageId: string, message: string, target: string, title: string) {
+    await this.rememberBridgeMessage(messageId);
+    let threadId = target;
+    if (threadId === "") {
+      const first = { messageId, text: message, attachments: [] };
+      threadId = (await this.createConversationThread(bot.id, title || "Conversation", first)).threadId;
+    } else {
+      await this.openT3Thread(threadId);
+      await this.t3.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(Crypto.randomUUID()),
+        createdBy: "user",
+        creationSource: "mobile",
+        threadId: ThreadId.make(threadId),
+        messageId: MessageId.make(messageId),
+        text: message,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+    }
+    this.asked = Object.fromEntries([...Object.entries(this.asked), [messageId, threadId]].slice(-MAX_BRIDGE_MESSAGES));
+    await writeJsonAtomic(this.askedFile, this.asked);
+    return { threadId };
+  }
+
+  /** Where the run of an asked message stands, with the agent's last message once it is over. */
+  async answer(messageId: string): Promise<Answer> {
+    const threadId = this.asked[messageId];
+    if (threadId === undefined) throw new NotFoundError("No such message");
+    const { runs, turnItems } = await this.t3.getThreadProjection(ThreadId.make(threadId));
+    const run = runs.find((candidate) => candidate.userMessageId === messageId);
+    if (run === undefined || !FINISHED_RUNS.has(run.status)) return { threadId, state: "running", text: null };
+    if (run.status !== "completed") return { threadId, state: "failed", text: null };
+    const last = turnItems.findLast((item) => item.type === "assistant_message" && item.runId === run.id);
+    return { threadId, state: "completed", text: last?.type === "assistant_message" ? last.text : null };
+  }
+
+  /** Marks a thread the caller is done with as settled, so it leaves T3's list of active threads. */
+  async settle(threadId: string): Promise<void> {
+    if (!Object.values(this.asked).includes(threadId)) throw new NotFoundError("No such thread");
+    await this.settleThread(threadId);
+  }
+
+  private async openT3Thread(threadId: string) {
+    const shell = await this.t3.getShell();
+    const thread = shell.threads.find((candidate) => candidate.id === threadId);
+    if (thread === undefined || thread.deletedAt !== null || thread.archivedAt !== null)
+      throw new NotFoundError(`T3 has no open thread ${threadId}.`);
+    return thread;
   }
 
   async stopAgent(botId: string) {

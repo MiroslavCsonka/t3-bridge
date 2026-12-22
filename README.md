@@ -195,6 +195,21 @@ the `app_mention` event, which the manifest the bridge generates does not includ
 Set `T3_BRIDGE_EXPORT_TOOL` to the name of a tool your agent uses to write exports, and each
 request tells the agent to use it for the thread's export directory.
 
+## Inbox socket
+
+Another program on the same computer can hand work to the bot's T3 threads and decide what reaches
+chat. Set `T3_BRIDGE_INBOX_SOCKET` to a path and the bridge serves plain HTTP on that Unix socket.
+There is no token: whoever may open the file (its owner and group) may use it.
+
+- `POST /ask` with `messageId`, `text` and either `threadId` or a `title` for a new thread. Returns
+  the `threadId`. The same `messageId` is sent only once, so retrying is safe.
+- `GET /answer?messageId=…` returns `state` (`running`, `completed` or `failed`) and the agent's
+  last message in `text`. Neither the message nor the answer is posted in chat.
+- `POST /announce` with `channel`, `threadId` and `text` posts in one of the bot's announce
+  channels and binds the Slack thread to the T3 thread, so replies there continue it. Pass
+  `slackThreadTs` to post in the thread again.
+- `POST /settle` with `threadId` marks a thread as done.
+
 ## Project memory
 
 Each bot remembers lasting facts about its project: how to reach a server, where something lives,
