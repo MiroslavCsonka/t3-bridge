@@ -1184,6 +1184,17 @@ describe("SlackAdapter locked mode", () => {
         ["CQUIET:1.000", "1.000"],
         ["CQUIET:2.000", "1.000"],
       ]);
+
+      vi.stubEnv("T3_BRIDGE_LOCKED_WATCH", "CALERT, CTEST");
+      const both = boot();
+      await both.onMessage(alert({ ts: "60.1", text: "1 Check Failing" }));
+      await both.onMessage(alert({ ts: "60.1", channel: "CTEST", text: "1 Check Failing" }));
+      expect(both.inbound.map((message) => [message.ref.ts, message.replyTo])).toEqual([["1.000", null], ["2.000", null]]);
+      for (let index = 0; index < 9; index += 1) await both.onMessage(alert({ ts: `61.${index}`, channel: "CTEST", text: `Check failed: job ${"abcdefghi"[index]} uptime` }));
+      await both.onMessage(alert({ ts: "62.1", channel: "CTEST", text: "Check failed: one too many" }));
+      await both.onMessage(alert({ ts: "62.2", text: "Check failed: checkout" }));
+      expect(both.inbound).toHaveLength(12);
+      expect(both.inbound.at(-1)!.text).toBe("Check failed: checkout");
     } finally {
       vi.unstubAllEnvs();
       await rm(dir, { recursive: true, force: true });
