@@ -330,6 +330,63 @@ describe("BotRuntime in locked mode", () => {
     expect(said(upserts)).toEqual(["The answer."]);
   });
 
+  it("does not post the notes of finished runs when a snapshot is read after a restart", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, upserts, dispatched, feed } = await setup();
+    await runtime.handleMessage(mention("What changed?", "205.000", async () => []));
+    await runtime.handleMessage(mention("Anything else?", "206.000", async () => []));
+    const first = [
+      reply("n-1", "run-7", "Now reading the code."),
+      reply("n-2", "run-7", "The answer."),
+    ];
+    const second = [reply("n-3", "run-8", "Checking once more."), reply("n-4", "run-8", "NO_REPLY")];
+    const running = run("run-7", dispatched[0]!.messageId, "running");
+    const done = run("run-7", dispatched[0]!.messageId, "completed");
+    await feed(running);
+    for (const item of first) await feed(item);
+    await feed(done);
+    await settle();
+    expect(said(upserts)).toEqual(["The answer."]);
+    upserts.length = 0;
+    await feed({
+      kind: "snapshot",
+      snapshotSequence: (sequence += 1),
+      projection: {
+        nodes: [],
+        runtimeRequests: [],
+        messages: [],
+        subagents: [],
+        runs: [done.event.payload, run("run-8", dispatched[1]!.messageId, "completed").event.payload],
+        turnItems: [...first, ...second].map((item) => item.event.payload),
+      },
+    });
+    await settle();
+    expect(said(upserts).filter((text) => text !== "The answer.")).toEqual([]);
+  });
+
+  it("still posts an answer that finished while the bridge was down", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, upserts, dispatched, feed } = await setup();
+    await runtime.handleMessage(mention("What changed?", "207.000", async () => []));
+    await feed({
+      kind: "snapshot",
+      snapshotSequence: (sequence += 1),
+      projection: {
+        nodes: [],
+        runtimeRequests: [],
+        messages: [],
+        subagents: [],
+        runs: [run("run-9", dispatched[0]!.messageId, "completed").event.payload],
+        turnItems: [
+          reply("m-1", "run-9", "Now reading the code."),
+          reply("m-2", "run-9", "The answer."),
+        ].map((item) => item.event.payload),
+      },
+    });
+    await settle();
+    expect(said(upserts)).toEqual(["The answer."]);
+  });
+
   it("tells the agent when a reply did not mention it and keeps its silence out of chat", async () => {
     process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
     const { runtime, upserts, dispatched, feed } = await setup();
