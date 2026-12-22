@@ -166,7 +166,7 @@ export class SlackAdapter implements ChatAdapter {
   private readonly answeredThreads: Set<string>;
   private readonly quietRequests = new Set<string>();
   private readonly alertThreads = new Map<string, { ref: { channel: string; ts: string }; at: number }>();
-  private alertTimes: number[] = [];
+  private readonly alertTimes = new Map<string, number[]>();
   /** Questions by request, so the Answer button can build its modal. */
   private readonly questions = new Map<string, ReadonlyArray<Question>>();
   /** How far down its list of simpler layouts each kind of post had to go to be accepted. */
@@ -393,12 +393,13 @@ export class SlackAdapter implements ChatAdapter {
     const text = decodeSlackText(slackMessageText(event as SlackThreadMessage)).trim();
     if (!text) return;
     const now = Date.now();
-    this.alertTimes = this.alertTimes.filter((at) => now - at < 3_600_000);
-    if (this.alertTimes.length >= 10) return deny("watch-limit");
-    this.alertTimes.push(now);
+    const recent = (this.alertTimes.get(event.channel) ?? []).filter((at) => now - at < 3_600_000);
+    this.alertTimes.set(event.channel, recent);
+    if (recent.length >= 10) return deny("watch-limit");
+    recent.push(now);
     const source = person !== undefined ? await this.userName(person) : (event.username ?? "an integration");
     const target = lockedWatchReply() ?? event.channel;
-    const topic = alertTopic(text.split("\n")[0] ?? text);
+    const topic = `${event.channel}:${alertTopic(text.split("\n")[0] ?? text)}`;
     const open = this.alertThreads.get(topic);
     const opened = open !== undefined && now - open.at < 21_600_000 ? open.ref : null;
     let ref = { channel: event.channel, ts: event.ts };
