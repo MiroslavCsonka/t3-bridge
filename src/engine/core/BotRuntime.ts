@@ -356,7 +356,9 @@ export class BotRuntime {
       for (const message of item.projection.messages) this.trackMessage(message);
       for (const run of item.projection.runs) this.applyRun(run);
       for (const subagent of item.projection.subagents) this.trackSubagent(subagent, true);
-      for (const turnItem of item.projection.turnItems) this.renderMainItem(turnItem, true);
+      const notes = locked() ? this.finishedRunNotes(item.projection.turnItems) : null;
+      for (const turnItem of item.projection.turnItems)
+        if (!notes?.has(turnItem.id)) this.renderMainItem(turnItem, true);
       this.state.lastSequence = item.snapshotSequence;
       this.mainSynced = true;
     } else if (item.kind === "event") {
@@ -364,6 +366,24 @@ export class BotRuntime {
       this.state.lastSequence = item.sequence;
     }
     this.scheduleSave();
+  }
+
+  /**
+   * What the agent wrote before the answer in runs that are over. Live, `applyRun` drops these when
+   * a run ends; a snapshot read after a restart still holds them, so they must be skipped again.
+   */
+  private finishedRunNotes(turnItems: ReadonlyArray<OrchestrationV2TurnItem>) {
+    const notes = new Set<string>();
+    const latest = new Map<string, string>();
+    for (const item of turnItems) {
+      if (item.type !== "assistant_message" || item.runId === null) continue;
+      const run = this.runs.get(item.runId);
+      if (run === undefined || this.unfinished(run) || this.isWakeRun(run)) continue;
+      const earlier = latest.get(item.runId);
+      if (earlier !== undefined) notes.add(earlier);
+      latest.set(item.runId, item.id);
+    }
+    return notes;
   }
 
   private applySnapshot(model: ThreadModel, projection: OrchestrationV2ThreadProjection) {
