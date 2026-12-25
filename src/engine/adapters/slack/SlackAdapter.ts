@@ -322,6 +322,14 @@ export class SlackAdapter implements ChatAdapter {
     for (const key of [...this.statusRefresh.keys()]) this.stopRefresh(key);
     for (const timer of this.quietTimers.values()) clearTimeout(timer);
     this.quietTimers.clear();
+    // Nothing refreshes or clears a line while the bridge is down, so none may stay behind.
+    const shown = [...this.runningRequests.keys()].map((key) => key.split(":") as [string, string]);
+    this.runningRequests.clear();
+    this.steps.clear();
+    await Promise.race([
+      Promise.allSettled(shown.map(([channel, threadTs]) => this.setWorking(channel, threadTs, false))),
+      sleep(3000),
+    ]);
     const socket = this.socket;
     this.socket = null;
     if (socket !== null) {
@@ -950,8 +958,9 @@ export class SlackAdapter implements ChatAdapter {
       clearTimeout(this.quietTimers.get(request));
       this.quietTimers.delete(request);
       this.quietRequests.delete(request);
-      if (!this.runningRequests.get(thread)?.has(timestamp)) return;
+      const shown = this.runningRequests.get(thread)?.has(timestamp) === true;
       this.trackRequest(thread, timestamp, false);
+      if (!shown) return;
       return this.setWorking(channel, threadTs, this.runningRequests.has(thread));
     }
     this.trackRequest(thread, timestamp, status === "running");
@@ -976,13 +985,13 @@ export class SlackAdapter implements ChatAdapter {
   private trackRequest(thread: string, timestamp: string, working: boolean) {
     const running = this.runningRequests.get(thread) ?? new Set<string>();
     if (working) running.add(timestamp);
-    else running.delete(timestamp);
-    if (running.size > 0) {
-      this.runningRequests.set(thread, running);
-      return;
+    else {
+      running.delete(timestamp);
+      // A request waiting behind this one must not start with its last step.
+      this.steps.delete(thread);
     }
-    this.runningRequests.delete(thread);
-    this.steps.delete(thread);
+    if (running.size > 0) this.runningRequests.set(thread, running);
+    else this.runningRequests.delete(thread);
   }
 
   async setStep(message: MessageRef, note: string, sessionThreadTs?: string): Promise<void> {

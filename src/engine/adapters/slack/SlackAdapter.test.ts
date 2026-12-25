@@ -330,6 +330,31 @@ describe("SlackAdapter run status", () => {
     await adapter.stop();
   });
 
+  it("keeps the steps of two threads apart, starts the next request clean and clears both lines on a stop", async () => {
+    const { adapter, calls } = setup({ unsupportedMethods: ["agents.sessions.setStatus"] });
+    const lines = () => {
+      const now: Record<string, unknown> = {};
+      for (const { method, args } of calls)
+        if (method === "assistant.threads.setStatus") now[String(args.thread_ts)] = args.status;
+      return now;
+    };
+    const first = { channel: "C1", ts: "1.2" };
+    const second = { channel: "C1", ts: "2.2" };
+    await adapter.setRunStatus(first, "running", null, "1.1");
+    await adapter.setRunStatus(second, "running", null, "2.1");
+    await adapter.setStep(first, "Reading the PR.", "1.1");
+    await adapter.setStep(second, "Counting the orders.", "2.1");
+    await adapter.setStep({ channel: "C1", ts: "3.2" }, "Cleaning up.", "3.1");
+    expect(lines()).toEqual({ "1.1": "is reading the PR…", "2.1": "is counting the orders…" });
+    await adapter.setRunStatus(first, "failed", "running", "1.1");
+    expect(lines()).toEqual({ "1.1": "", "2.1": "is counting the orders…" });
+    await adapter.setRunStatus({ channel: "C1", ts: "2.3" }, "running", null, "2.1");
+    await adapter.setRunStatus(second, "completed", "running", "2.1");
+    expect(lines()).toEqual({ "1.1": "", "2.1": "is working…" });
+    await adapter.stop();
+    expect(lines()).toEqual({ "1.1": "", "2.1": "" });
+  });
+
   it("turns a note into a status line of at most 50 characters", () => {
     expect(statusStep("I'm fixing **the Sentry hook**:")).toBe("is fixing the Sentry hook…");
     expect(statusStep("Reading [PR 3744](https://x.test/1), then the logs")).toBe("is reading PR 3744, then the logs…");
