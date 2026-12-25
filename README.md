@@ -192,6 +192,10 @@ the `app_mention` event, which the manifest the bridge generates does not includ
   check mark is left out, and the control panel listens on loopback only.
 - A message sent in a conversation while the agent is working goes into the running turn, and one
   answer covers both. When a turn fails, messages waiting behind it run next instead of being held.
+- Notes the agent writes while it works are not posted. One that says what it is doing, such as
+  "Running the full tests.", shows in Slack's status line instead: "<bot> is running the full
+  tests…". This needs `assistant.threads.setStatus`; with Slack's newer agent sessions the line
+  stays "is working…". A reply that doesn't mention the bot shows the line after 15 seconds.
 - Each mention, refusal and run status is appended to `state/requests.jsonl` in the data
   directory, without message text. Mentions already seen are reloaded from it at start, so a
   mention Slack redelivers after a restart is not answered twice.

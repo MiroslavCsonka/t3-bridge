@@ -224,6 +224,8 @@ export interface ChatAdapter {
     /** The conversation thread the run belongs to, when replies are threaded. */
     sessionThreadTs?: string,
   ): Promise<void>;
+  /** Shows what the agent is doing now for a running request, from the note it just wrote. */
+  setStep?(message: MessageRef, note: string, sessionThreadTs?: string): Promise<void>;
   /** Tells the sender something without involving the agent. */
   reply(message: InboundMessage, text: string): Promise<void>;
   /** Names a chat thread, e.g. in Slack's list of agent conversations. */

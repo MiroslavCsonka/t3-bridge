@@ -2,7 +2,7 @@ import * as FS from "node:fs/promises";
 import * as OS from "node:os";
 import * as Path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { makeLogger } from "../log.ts";
 import type { BotConfig } from "../store.ts";
@@ -27,6 +27,7 @@ async function setup(
   const uploaded: string[] = [];
   const replies: string[] = [];
   const statuses: string[] = [];
+  const steps: string[] = [];
   const posts: OutboundPost[] = [];
   const upserts: Array<{ post: OutboundPost; edit: boolean; threadTs: string | undefined }> = [];
   let postCount = 0;
@@ -75,6 +76,9 @@ async function setup(
     setRunStatus: async (message, status) => {
       statuses.push(`${message.ts}:${status}`);
     },
+    setStep: async (message, note, threadTs) => {
+      steps.push(`${threadTs ?? message.ts}:${note}`);
+    },
     reply: async (_message, text) => {
       replies.push(text);
     },
@@ -105,7 +109,7 @@ async function setup(
     memoryDir: async () => memoryDir,
   });
   await runtime.start();
-  return { runtime, modes, commands, dispatched, uploaded, replies, statuses, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item) };
+  return { runtime, modes, commands, dispatched, uploaded, replies, statuses, steps, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item) };
 }
 
 const alert: EarlierMessage = {
@@ -338,6 +342,29 @@ describe("BotRuntime in locked mode", () => {
     await feed(run("run-1", messageId, "completed"));
     await settle();
     expect(said(upserts)).toEqual(["The answer."]);
+  });
+
+  it("shows a note as the current step once it has stood for a moment, never the answer", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, upserts, dispatched, steps, feed } = await setup();
+    await runtime.handleMessage(mention("Fix the PR", "200.000", async () => []));
+    const messageId = dispatched[0]!.messageId;
+    vi.useFakeTimers();
+    try {
+      await feed(run("run-1", messageId, "running"));
+      await feed(reply("a-1", "run-1", "Reading the PR."));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await feed(reply("a-2", "run-1", "Running the tests."));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await feed(reply("a-3", "run-1", "Fixing it took one line."));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await feed(run("run-1", messageId, "completed"));
+      await vi.advanceTimersByTimeAsync(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(steps).toEqual([expect.stringMatching(/:Running the tests\.$/)]);
+    expect(said(upserts)).toEqual(["Fixing it took one line."]);
   });
 
   it("hands a message sent while the agent works to the running turn and settles both with it", async () => {

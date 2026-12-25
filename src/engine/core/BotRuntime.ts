@@ -131,6 +131,8 @@ const ORIGIN_TOOLS = new Set([
 const PULL_REQUEST_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g;
 /** How often a reply that is still being written is pushed to chat; native streams take more. */
 const STREAM_EDIT_INTERVAL_MS = 1500;
+/** How long a note must stand before it shows as the current step; the final answer never does. */
+const STEP_SETTLE_MS = 3000;
 const NATIVE_STREAM_INTERVAL_MS = 700;
 const MAX_DELIVERY_ATTEMPTS = 12;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -510,10 +512,32 @@ export class BotRuntime {
     }
     if (item.type === "assistant_message" && run !== undefined && locked() && this.unfinished(run)) {
       this.heldReplies.set(item.id, item);
+      if (!item.streaming) this.showStep(item, run);
       return;
     }
     this.heldReplies.delete(item.id);
     this.enqueue(keyed, item.runId);
+  }
+
+  /**
+   * In locked mode a note the agent writes while it works stays out of chat, but the platform may
+   * show it as the current step. The final answer looks the same until the run ends right after
+   * it, so a note has to stand for a moment first.
+   */
+  private showStep(
+    item: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>,
+    run: OrchestrationV2Run,
+  ) {
+    const timer = setTimeout(() => {
+      const latest = [...this.heldReplies.values()].filter((held) => held.runId === run.id).at(-1);
+      if (this.stopped || latest?.id !== item.id) return;
+      const sent = this.state.sentMessages[run.userMessageId];
+      if (sent === undefined) return;
+      this.options.adapter
+        .setStep?.(sent.ref, item.text, sent.conversation?.threadTs)
+        .catch((error: unknown) => this.options.log.warn(`[${this.bot.name}] current step`, error));
+    }, STEP_SETTLE_MS);
+    timer.unref();
   }
 
   private unfinished(run: OrchestrationV2Run) {

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { InboundMessage, InboundReaction } from "../../core/types.ts";
 import { makeLogger } from "../../log.ts";
-import { SlackAdapter } from "./SlackAdapter.ts";
+import { SlackAdapter, statusStep } from "./SlackAdapter.ts";
 
 interface Call {
   readonly method: string;
@@ -310,6 +310,52 @@ describe("SlackAdapter run status", () => {
       await vi.advanceTimersByTimeAsync(2 * 60_000);
       await vi.advanceTimersByTimeAsync(10 * 60_000);
       expect(working().length).toBeLessThanOrEqual(late + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the current step in the status line and forgets it when the run ends", async () => {
+    const { adapter, calls } = setup({ unsupportedMethods: ["agents.sessions.setStatus"] });
+    const message = { channel: "C1", ts: "9.2" };
+    const shown = () =>
+      calls.filter((call) => call.method === "assistant.threads.setStatus").map((call) => call.args.status);
+    await adapter.setRunStatus(message, "running", null, "9.1");
+    await adapter.setStep(message, "Running the full tests. Then I push.", "9.1");
+    await adapter.setStep(message, "The tests pass.", "9.1");
+    expect(calls.at(-1)?.args.loading_messages).toEqual(["is running the full tests…"]);
+    await adapter.setRunStatus(message, "completed", "running", "9.1");
+    await adapter.setRunStatus({ channel: "C1", ts: "9.3" }, "running", null, "9.1");
+    expect(shown()).toEqual(["is working…", "is running the full tests…", "", "is working…"]);
+    await adapter.stop();
+  });
+
+  it("turns a note into a status line of at most 50 characters", () => {
+    expect(statusStep("I'm fixing **the Sentry hook**:")).toBe("is fixing the Sentry hook…");
+    expect(statusStep("Reading [PR 3744](https://x.test/1), then the logs")).toBe("is reading PR 3744, then the logs…");
+    expect(statusStep("The tests pass.")).toBeNull();
+    const long = statusStep("Checking every order of the last three weeks against the warehouse")!;
+    expect(long.length).toBeLessThanOrEqual(50);
+    expect(long).toBe("is checking every order of the last three weeks…");
+  });
+
+  it("shows the status line on an untagged reply once the agent has spent a while on it, never on an alert", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, calls } = setup();
+      const quiet = (adapter as unknown as { quietRequests: Map<string, string> }).quietRequests;
+      const run = async (ts: string, kind: string, ms: number) => {
+        quiet.set(`C1:${ts}`, kind);
+        calls.length = 0;
+        await adapter.setRunStatus({ channel: "C1", ts }, "running", null, "9.1");
+        await vi.advanceTimersByTimeAsync(ms);
+        await adapter.setRunStatus({ channel: "C1", ts }, "completed", "running", "9.1");
+        await vi.advanceTimersByTimeAsync(60_000);
+        return calls.map((call) => call.args.status);
+      };
+      expect(await run("9.2", "reply", 5_000)).toEqual([]);
+      expect(await run("9.3", "reply", 20_000)).toEqual(["processing", "active"]);
+      expect(await run("9.4", "alert", 20_000)).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
