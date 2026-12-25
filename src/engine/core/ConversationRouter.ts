@@ -468,6 +468,12 @@ export class ConversationRouter {
       },
       setRunStatus: (message, status, previous, sessionThreadTs) =>
         adapter.setRunStatus(message, status, previous, sessionThreadTs),
+      ...(adapter.setStep === undefined
+        ? {}
+        : {
+            setStep: (message: MessageRef, note: string, sessionThreadTs?: string) =>
+              adapter.setStep!(message, note, sessionThreadTs),
+          }),
       reply: (message, text) => adapter.reply(message, text),
       ...(adapter.setThreadTitle === undefined
         ? {}

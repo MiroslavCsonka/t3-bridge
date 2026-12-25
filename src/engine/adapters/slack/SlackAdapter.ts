@@ -72,6 +72,10 @@ export const CANVAS_THRESHOLD = 4000;
 const STREAM_CHUNK_LIMIT = 11_000;
 /** How long the workspace's member list is trusted before it is read again. */
 const DIRECTORY_TTL_MS = 10 * 60_000;
+/** An untagged reply shows the status line only once the agent has spent this long on it. */
+const QUIET_STATUS_AFTER_MS = 15_000;
+/** Slack takes at most 50 characters for a loading message. */
+const STEP_LIMIT = 50;
 
 interface PendingForward {
   readonly channel: string;
@@ -164,7 +168,10 @@ export class SlackAdapter implements ChatAdapter {
   private readonly seenEvents = new Map<string, number>();
   private readonly ledger: Ledger | null;
   private readonly answeredThreads: Set<string>;
-  private readonly quietRequests = new Set<string>();
+  /** Requests that didn't tag the bot, or alerts: no reaction, and for alerts no status line either. */
+  private readonly quietRequests = new Map<string, "reply" | "alert">();
+  /** Untagged requests waiting to show the status line, so chatter the agent ignores never does. */
+  private readonly quietTimers = new Map<string, NodeJS.Timeout>();
   private readonly alertThreads = new Map<string, { ref: { channel: string; ts: string }; at: number }>();
   private readonly alertTimes = new Map<string, number[]>();
   /** Questions by request, so the Answer button can build its modal. */
@@ -175,6 +182,8 @@ export class SlackAdapter implements ChatAdapter {
   private sessionStatus: "agents" | "assistant" | null = "agents";
   private readonly statusRefresh = new Map<string, { interval: NodeJS.Timeout; expiry: NodeJS.Timeout }>();
   private readonly runningRequests = new Map<string, Set<string>>();
+  /** What the agent said it is doing now, by thread, for the status line. */
+  private readonly steps = new Map<string, string>();
   /** Messages picked with "Send to …", waiting for the person to confirm in the modal. */
   private readonly pendingForwards = new Map<string, PendingForward>();
   /** Set once the workspace refuses canvases (free plan, disabled); long replies then stay in chat. */
@@ -311,6 +320,16 @@ export class SlackAdapter implements ChatAdapter {
 
   async stop(): Promise<void> {
     for (const key of [...this.statusRefresh.keys()]) this.stopRefresh(key);
+    for (const timer of this.quietTimers.values()) clearTimeout(timer);
+    this.quietTimers.clear();
+    // Nothing refreshes or clears a line while the bridge is down, so none may stay behind.
+    const shown = [...this.runningRequests.keys()].map((key) => key.split(":") as [string, string]);
+    this.runningRequests.clear();
+    this.steps.clear();
+    await Promise.race([
+      Promise.allSettled(shown.map(([channel, threadTs]) => this.setWorking(channel, threadTs, false))),
+      sleep(3000),
+    ]);
     const socket = this.socket;
     this.socket = null;
     if (socket !== null) {
@@ -420,7 +439,7 @@ export class SlackAdapter implements ChatAdapter {
     const thread = opened?.ts ?? ref.ts;
     this.ledger?.append("received", `${ref.channel}:${ref.ts}`, { channel: ref.channel, thread, user: sender, files: 0 });
     this.answeredThreads.add(`${ref.channel}:${thread}`);
-    this.quietRequests.add(`${ref.channel}:${ref.ts}`);
+    this.quietRequests.set(`${ref.channel}:${ref.ts}`, "alert");
     await this.handlers?.onMessage({
       conversation: { id: ref.channel, label: `<#${ref.channel}>`, meta: {} },
       ref,
@@ -496,7 +515,7 @@ export class SlackAdapter implements ChatAdapter {
         files: event.files?.length ?? 0,
       });
       this.answeredThreads.add(`${event.channel}:${event.thread_ts ?? event.ts}`);
-      if (followUp) this.quietRequests.add(eventKey);
+      if (followUp) this.quietRequests.set(eventKey, "reply");
     }
     const text = (mention ? rawText.replaceAll(mention, "") : rawText).trim();
     const message: InboundMessage = {
@@ -921,17 +940,30 @@ export class SlackAdapter implements ChatAdapter {
     const timestamp = message.ts;
     if (!channel || !timestamp) return;
     const request = `${channel}:${timestamp}`;
-    if (this.quietRequests.has(request)) {
+    const threadTs = sessionThreadTs ?? timestamp;
+    const thread = `${channel}:${threadTs}`;
+    const quiet = this.quietRequests.get(request);
+    if (quiet !== undefined) {
       this.ledger?.append("status", request, { status });
-      if (status !== "running") this.quietRequests.delete(request);
-      return;
+      if (status === "running") {
+        if (quiet === "alert" || this.quietTimers.has(request)) return;
+        const timer = setTimeout(() => {
+          this.trackRequest(thread, timestamp, true);
+          void this.setWorking(channel, threadTs, true);
+        }, QUIET_STATUS_AFTER_MS);
+        timer.unref();
+        this.quietTimers.set(request, timer);
+        return;
+      }
+      clearTimeout(this.quietTimers.get(request));
+      this.quietTimers.delete(request);
+      this.quietRequests.delete(request);
+      const shown = this.runningRequests.get(thread)?.has(timestamp) === true;
+      this.trackRequest(thread, timestamp, false);
+      if (!shown) return;
+      return this.setWorking(channel, threadTs, this.runningRequests.has(thread));
     }
-    const thread = `${channel}:${sessionThreadTs ?? timestamp}`;
-    const running = this.runningRequests.get(thread) ?? new Set<string>();
-    if (status === "running") running.add(timestamp);
-    else running.delete(timestamp);
-    if (running.size > 0) this.runningRequests.set(thread, running);
-    else this.runningRequests.delete(thread);
+    this.trackRequest(thread, timestamp, status === "running");
     this.ledger?.append("status", `${channel}:${timestamp}`, { status });
     if (previous !== null && previous !== status) {
       await this.web.reactions
@@ -948,6 +980,31 @@ export class SlackAdapter implements ChatAdapter {
         if (slackErrorCode(error) !== "already_reacted") throw error;
       });
     await this.setWorking(channel, sessionThreadTs ?? timestamp, this.runningRequests.has(thread));
+  }
+
+  private trackRequest(thread: string, timestamp: string, working: boolean) {
+    const running = this.runningRequests.get(thread) ?? new Set<string>();
+    if (working) running.add(timestamp);
+    else {
+      running.delete(timestamp);
+      // A request waiting behind this one must not start with its last step.
+      this.steps.delete(thread);
+    }
+    if (running.size > 0) this.runningRequests.set(thread, running);
+    else this.runningRequests.delete(thread);
+  }
+
+  async setStep(message: MessageRef, note: string, sessionThreadTs?: string): Promise<void> {
+    const threadTs = sessionThreadTs ?? message.ts;
+    const step = statusStep(note);
+    if (!message.channel || !threadTs) return;
+    if (this.quietRequests.get(`${message.channel}:${message.ts}`) === "alert") return;
+    const thread = `${message.channel}:${threadTs}`;
+    if ((this.steps.get(thread) ?? null) === step) return;
+    // A note that names no step still means the last one is over.
+    if (step === null) this.steps.delete(thread);
+    else this.steps.set(thread, step);
+    if (this.runningRequests.has(thread)) await this.setWorking(message.channel, threadTs, true);
   }
 
   /**
@@ -978,15 +1035,17 @@ export class SlackAdapter implements ChatAdapter {
         channel_id: channel,
         thread_ts: threadTs,
         status,
+        ...(status === "" ? {} : { loading_messages: [status] }),
       });
+    const text = () => this.steps.get(key) ?? "is working…";
     try {
-      await set(working ? "is working…" : "");
+      await set(working ? text() : "");
       if (this.runningRequests.has(key) !== working) return this.setWorking(channel, threadTs, !working);
       this.stopRefresh(key);
       if (working) {
         const interval = setInterval(() => {
           if (!this.runningRequests.has(key)) return this.stopRefresh(key);
-          void set("is working…")
+          void set(text())
             .then(() => (this.runningRequests.has(key) ? undefined : set("")))
             .catch(() => {});
         }, 90_000);
@@ -1597,6 +1656,31 @@ function isUnsupported(error: unknown) {
     code === "method_deprecated" ||
     code === "deprecated_endpoint"
   );
+}
+
+/** Words that end like an activity but aren't one, at the start of a note. */
+const NOT_A_STEP =
+  /^(?:according|anything|bring|during|evening|everything|existing|following|including|interesting|king|missing|morning|nothing|regarding|remaining|ring|something|string|thing)\b/i;
+
+/**
+ * The agent's note as Slack's status line, which puts the bot's name in front: "is running the
+ * tests…". The step may follow what is already done: "I've read both; now running the tests."
+ */
+export function statusStep(note: string): string | null {
+  const step = note
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`#>]/g, "")
+    .split(/\n|(?<=[.!?:;])\s|,\s+(?=(?:and )?now\b)/i)
+    .map((clause) =>
+      clause
+        .trim()
+        .replace(/[.!?:;…]+$/, "")
+        .replace(/^(?:and )?(?:now,? )?(?:(?:I['’]m|I am) )?(?:now )?/i, ""),
+    )
+    .find((clause) => /^[a-z]+ing\b/i.test(clause) && !NOT_A_STEP.test(clause));
+  if (step === undefined) return null;
+  const line = `is ${step[0]!.toLowerCase()}${step.slice(1)}`;
+  return line.length < STEP_LIMIT ? `${line}…` : `${line.slice(0, STEP_LIMIT - 1).replace(/\s+\S*$/, "")}…`;
 }
 
 export function slackErrorCode(error: unknown): string | undefined {

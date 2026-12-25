@@ -2,10 +2,11 @@ import * as FS from "node:fs/promises";
 import * as OS from "node:os";
 import * as Path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { makeLogger } from "../log.ts";
 import type { BotConfig } from "../store.ts";
+import { SlackAdapter } from "../adapters/slack/SlackAdapter.ts";
 import type { T3Client } from "../t3/T3Client.ts";
 import { ConversationRouter } from "./ConversationRouter.ts";
 import {
@@ -183,6 +184,65 @@ const reply = (id: string, runId: string, text: string) =>
   });
 
 describe("ConversationRouter", () => {
+  it("shows each conversation's step in its own Slack thread only, and none for a scheduled job", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    process.env.T3_BRIDGE_LOCKED_DIRECT = "1";
+    const lines: Record<string, string> = {};
+    const seen: string[] = [];
+    const slack = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" }, makeLogger(() => {}), "Test", true);
+    let posted = 0;
+    Object.assign(slack as unknown as Record<string, unknown>, {
+      web: {
+        chat: { postMessage: async () => ({ ok: true, channel: "D1", ts: `900.${(posted += 1)}` }) },
+        reactions: { add: async () => ({}), remove: async () => ({}) },
+        apiCall: async (method: string, args: Record<string, string>) => {
+          if (method !== "assistant.threads.setStatus")
+            throw Object.assign(new Error(method), { data: { error: "not_authorized" } });
+          lines[args.thread_ts!] = args.status!;
+          if (args.status !== "") seen.push(`${args.thread_ts} ${args.status}`);
+          return { ok: true };
+        },
+      },
+    });
+    const adapter: ChatAdapter = Object.assign(Object.create(slack) as SlackAdapter, { start: async () => {} });
+    const { router, sent, feed } = await setup({}, { ...world(), adapter });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await router.handleMessage(dm("Fix the PR", "100.1"));
+      await router.handleMessage(dm("Count the orders", "200.1"));
+      const [first, second] = [sent("t-1")[0]!.messageId!, sent("t-2")[0]!.messageId!];
+      await feed("t-1", run("run-1", first, "running"));
+      await feed("t-2", run("run-2", second, "running"));
+      await feed("t-1", reply("a-1", "run-1", "Running the tests."));
+      await feed("t-2", reply("a-2", "run-2", "Counting the orders."));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(lines).toEqual({ "100.1": "is running the tests…", "200.1": "is counting the orders…" });
+
+      await feed("t-1", run("run-1", first, "completed"));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(lines).toEqual({ "100.1": "", "200.1": "is counting the orders…" });
+
+      // A scheduled look in the first conversation, which nobody in Slack asked for.
+      await feed("t-1", run("run-3", "scheduled-message", "running"));
+      await feed("t-1", reply("a-3", "run-3", "Checking the pull request."));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(lines).toEqual({ "100.1": "", "200.1": "is counting the orders…" });
+
+      await feed("t-2", run("run-2", second, "failed"));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(lines).toEqual({ "100.1": "", "200.1": "" });
+      expect(seen.filter((line) => !line.endsWith("is working…"))).toEqual([
+        "100.1 is running the tests…",
+        "200.1 is counting the orders…",
+      ]);
+    } finally {
+      vi.useRealTimers();
+      await router.stop();
+      delete process.env.T3_BRIDGE_LOCKED_TEAM;
+      delete process.env.T3_BRIDGE_LOCKED_DIRECT;
+    }
+  });
+
   it("starts a T3 thread for each new conversation and keeps replies in theirs", async () => {
     const { router, opened, sent } = await setup();
     await router.handleMessage(dm("Fix the login bug", "100.1"));
