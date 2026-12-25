@@ -17,6 +17,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
@@ -90,6 +91,16 @@ interface SentRecord {
   readonly steeredInto?: string;
 }
 
+interface BackgroundWait {
+  /** The run the request started. */
+  readonly root: string;
+  /** The ended runs whose last words are held: the first and any wake-up that waits again. */
+  readonly runs: Set<string>;
+  /** Set once the wait took so long that what is held gets posted. */
+  interimDue: boolean;
+  readonly timers: NodeJS.Timeout[];
+}
+
 interface BotState {
   threadId: string | null;
   /** Thread activity older than this was there before the bot was connected and is not posted. */
@@ -133,6 +144,13 @@ const PULL_REQUEST_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)
 const STREAM_EDIT_INTERVAL_MS = 1500;
 /** How long a note must stand before it shows as the current step; the final answer never does. */
 const STEP_SETTLE_MS = 3000;
+/** The tool an agent calls before it ends its turn to be woken when its background work is done. */
+const BACKGROUND_WAIT_TOOL = /(?:^|__)t3_background_wait$/;
+/** What the agent wrote before it started to wait is posted when the wait takes longer than this. */
+const INTERIM_AFTER_MS = 5 * 60_000;
+/** How long the wake-up may take to follow the end of the background work. */
+const WAKE_GRACE_MS = 20_000;
+const MAX_WAIT_MS = 60 * 60_000;
 const NATIVE_STREAM_INTERVAL_MS = 700;
 const MAX_DELIVERY_ATTEMPTS = 12;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -222,6 +240,14 @@ export class BotRuntime {
   private readonly originThreads = new Map<string, ConversationRef>();
   /** Wake-up replies held until their run ends, when it is known whether work is still going. */
   private readonly heldReplies = new Map<string, OrchestrationV2TurnItem>();
+  /** Runs that asked T3 to wake them when their background work is done. */
+  private readonly waitedRuns = new Set<string>();
+  /** Messages T3 sent to report on background work. */
+  private readonly notifications = new Set<string>();
+  private backgroundWork = false;
+  /** In locked mode, the request still being worked on in the background after its run ended. */
+  private waiting: BackgroundWait | null = null;
+  private wakeGrace: NodeJS.Timeout | null = null;
   private readonly lastEditAt = new Map<string, number>();
   private readonly attempts = new Map<string, number>();
   /** The in-memory model is rebuilt from a full snapshot once per process before resuming by sequence. */
@@ -336,6 +362,8 @@ export class BotRuntime {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    for (const timer of this.waiting?.timers ?? []) clearTimeout(timer);
+    if (this.wakeGrace !== null) clearTimeout(this.wakeGrace);
     this.unsubscribeMain?.();
     for (const child of this.children.values()) child.unsubscribe();
     this.children.clear();
@@ -362,6 +390,8 @@ export class BotRuntime {
       this.lastError = null;
       this.applySnapshot(this.main, item.projection);
       for (const message of item.projection.messages) this.trackMessage(message);
+      for (const turnItem of item.projection.turnItems) this.trackWait(turnItem);
+      for (const thread of item.projection.providerThreads ?? []) this.trackBackgroundWork(thread);
       for (const run of item.projection.runs) this.applyRun(run);
       for (const subagent of item.projection.subagents) this.trackSubagent(subagent, true);
       const notes = locked() ? this.finishedRunNotes(item.projection.turnItems) : null;
@@ -413,7 +443,11 @@ export class BotRuntime {
         return;
       }
       case "turn-item.updated":
+        this.trackWait(event.payload);
         this.renderMainItem(event.payload, false);
+        return;
+      case "provider-thread.updated":
+        this.trackBackgroundWork(event.payload);
         return;
       case "subagent.updated":
         this.trackSubagent(event.payload, false);
@@ -531,7 +565,8 @@ export class BotRuntime {
     const timer = setTimeout(() => {
       const latest = [...this.heldReplies.values()].filter((held) => held.runId === run.id).at(-1);
       if (this.stopped || latest?.id !== item.id) return;
-      const sent = this.state.sentMessages[run.userMessageId];
+      const request = this.reportsToWait(run) ? this.runs.get(this.waiting!.root) : run;
+      const sent = this.state.sentMessages[request?.userMessageId ?? ""];
       if (sent === undefined) return;
       this.options.adapter
         .setStep?.(sent.ref, item.text, sent.conversation?.threadTs)
@@ -542,7 +577,110 @@ export class BotRuntime {
 
   private unfinished(run: OrchestrationV2Run) {
     const status = runStatus(run.status);
-    return status === "running" || status === null;
+    return status === "running" || status === null || this.heldByWait(run);
+  }
+
+  private heldByWait(run: OrchestrationV2Run) {
+    return this.waiting !== null && !this.waiting.interimDue && this.waiting.runs.has(run.id);
+  }
+
+  /** Whether T3 started this run to report on the background work a request waits for. */
+  private reportsToWait(run: OrchestrationV2Run) {
+    return this.waiting !== null && this.waiting.root !== run.id && this.notifications.has(run.userMessageId);
+  }
+
+  private trackWait(item: OrchestrationV2TurnItem) {
+    if (item.type === "dynamic_tool" && item.runId !== null && BACKGROUND_WAIT_TOOL.test(item.toolName ?? ""))
+      this.waitedRuns.add(item.runId);
+  }
+
+  private trackBackgroundWork(thread: OrchestrationV2ProviderThread) {
+    // Provider-native subagents have provider threads of their own.
+    if (thread.ownerNodeId !== null) return;
+    this.backgroundWork = (thread.pendingBackgroundTasks ?? []).length > 0;
+    if (this.waiting !== null) this.expectWake();
+  }
+
+  /** Ends the wait when the background work is over and no wake-up follows. */
+  private expectWake() {
+    if (this.wakeGrace !== null) clearTimeout(this.wakeGrace);
+    this.wakeGrace = null;
+    if (this.backgroundWork) return;
+    this.wakeGrace = later(() => {
+      const waking = [...this.runs.values()].some(
+        (run) => this.reportsToWait(run) && !this.heldByWait(run) && this.unfinished(run),
+      );
+      if (!waking) this.endWait();
+    }, WAKE_GRACE_MS);
+  }
+
+  /**
+   * An agent can end its turn while a command still runs in the background, and T3 wakes it with a
+   * new run when that is done. In chat this is one request, so in locked mode it stays running and
+   * what the agent wrote before the wait is held, unless the wait is long. Returns whether the
+   * run that just ended is held.
+   */
+  private keepWaiting(run: OrchestrationV2Run, status: RunStatus) {
+    if (!locked() || this.isWakeRun(run)) return false;
+    if (this.waiting?.runs.has(run.id)) return true;
+    const waits = status === "completed" && this.backgroundWork && this.waitedRuns.has(run.id);
+    if (this.reportsToWait(run)) {
+      const { runs } = this.waiting!;
+      const held = [...this.heldReplies.values()];
+      // A report replaces what was written before it; a silent one leaves that to be posted.
+      if (held.some((item) => item.runId === run.id))
+        for (const item of held)
+          if (item.runId !== null && item.runId !== run.id && runs.has(item.runId)) this.heldReplies.delete(item.id);
+      if (waits) runs.add(run.id);
+      else this.endWait();
+      return waits;
+    }
+    // A snapshot read after a restart repeats runs that were settled long ago.
+    const sent = this.state.sentMessages[run.userMessageId];
+    if (!waits || this.waiting !== null || sent?.status !== "running") return false;
+    const wait: BackgroundWait = {
+      root: run.id,
+      runs: new Set([run.id]),
+      interimDue: false,
+      timers: [
+        later(() => {
+          wait.interimDue = true;
+          this.postHeld(wait);
+        }, INTERIM_AFTER_MS),
+        later(() => this.endWait(), MAX_WAIT_MS),
+      ],
+    };
+    this.waiting = wait;
+    return true;
+  }
+
+  private endWait() {
+    const wait = this.waiting;
+    if (wait === null || this.stopped) return;
+    for (const timer of wait.timers) clearTimeout(timer);
+    if (this.wakeGrace !== null) clearTimeout(this.wakeGrace);
+    this.wakeGrace = null;
+    this.waiting = null;
+    // Without this the run would start to wait again.
+    for (const runId of wait.runs) this.waitedRuns.delete(runId);
+    this.postHeld(wait);
+    const root = this.runs.get(wait.root);
+    if (root !== undefined) this.applyRun(root);
+  }
+
+  private postHeld(wait: BackgroundWait) {
+    for (const runId of wait.runs) {
+      const run = this.runs.get(runId);
+      if (run !== undefined) this.postAnswer(run);
+    }
+  }
+
+  /** Posts what an ended run wrote last; in locked mode the notes before it are dropped. */
+  private postAnswer(run: OrchestrationV2Run) {
+    const held = [...this.heldReplies.values()].filter((item) => item.runId === run.id);
+    const answerOnly = locked() && !this.isWakeRun(run);
+    if (answerOnly) for (const item of held.slice(0, -1)) this.heldReplies.delete(item.id);
+    for (const item of answerOnly ? held.slice(-1) : held) this.renderMainItem(item, false);
   }
 
   private beforeAnnounce(run: OrchestrationV2Run) {
@@ -750,10 +888,8 @@ export class BotRuntime {
     this.runs.set(run.id, run);
     const status = runStatus(run.status);
     if (status !== null && status !== "running") {
-      const held = [...this.heldReplies.values()].filter((item) => item.runId === run.id);
-      const answerOnly = locked() && !this.isWakeRun(run);
-      if (answerOnly) for (const item of held.slice(0, -1)) this.heldReplies.delete(item.id);
-      for (const item of answerOnly ? held.slice(-1) : held) this.renderMainItem(item, false);
+      if (this.keepWaiting(run, status)) return;
+      this.postAnswer(run);
     }
     if (status !== null) this.updateActivity(run.id, (entry) => applyRunStatus(entry, status));
     if (locked()) this.resumeHeldQueue();
@@ -824,6 +960,7 @@ export class BotRuntime {
         ? pullRequestKeys(message.text.split("\n", 1)[0]!)[0]
         : undefined);
     if (origin !== undefined) this.messageOrigins.set(message.id, origin);
+    if (message.notification !== undefined) this.notifications.add(message.id);
   }
 
   /**
@@ -1605,6 +1742,12 @@ function childRequestPost(
   if (item.type === "user_input_request")
     return { key, post: questionPost(threadId, item, settled, source) };
   throw new Error(`Not a request item: ${item.type}`);
+}
+
+function later(action: () => void, ms: number) {
+  const timer = setTimeout(action, ms);
+  timer.unref();
+  return timer;
 }
 
 function isInsideNativeSubagent(

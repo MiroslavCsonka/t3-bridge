@@ -367,6 +367,109 @@ describe("BotRuntime in locked mode", () => {
     expect(said(upserts)).toEqual(["Fixing it took one line."]);
   });
 
+  describe("while background work goes on after the turn", () => {
+    const pending = (...kinds: string[]) =>
+      event("provider-thread.updated", {
+        id: "p-1",
+        ownerNodeId: null,
+        pendingBackgroundTasks: kinds.map((kind, index) => ({ taskId: `b-${index}`, kind })),
+      });
+    const wait = (runId: string) =>
+      event("turn-item.updated", {
+        type: "dynamic_tool",
+        id: `wait-${runId}`,
+        runId,
+        nodeId: null,
+        status: "completed",
+        toolName: "mcp__t3-code__t3_background_wait",
+        updatedAt: later(1000),
+      });
+    const wake = (id: string) =>
+      event("message.updated", { id, role: "user", text: "", notification: { source: { kind: "command" } } });
+    const begin = async (waits = true) => {
+      process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+      const made = await setup();
+      await made.runtime.handleMessage(mention("Count the specs", "200.000", async () => []));
+      await settle();
+      vi.useFakeTimers();
+      const { feed, dispatched } = made;
+      await feed(run("run-1", dispatched[0]!.messageId, "running"));
+      await feed(pending("command"));
+      if (waits) await feed(wait("run-1"));
+      await feed(reply("a-1", "run-1", "Two of five done."));
+      made.statuses.length = 0;
+      await feed(run("run-1", dispatched[0]!.messageId, "completed"));
+      await vi.advanceTimersByTimeAsync(10_000);
+      return made;
+    };
+    const report = async (feed: (item: unknown) => Promise<void>, text: string | null, id = "run-2") => {
+      await feed(wake(`w-${id}`));
+      await feed(run(id, `w-${id}`, "running"));
+      await feed(pending());
+      if (text !== null) await feed(reply(`a-${id}`, id, text));
+      await feed(run(id, `w-${id}`, "completed"));
+      await vi.advanceTimersByTimeAsync(10_000);
+    };
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("keeps the request running and posts only the report the agent is woken for", async () => {
+      const { upserts, statuses, steps, feed } = await begin();
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect([said(upserts), statuses]).toEqual([[], []]);
+      await feed(wake("w-run-2"));
+      await feed(run("run-2", "w-run-2", "running"));
+      await feed(reply("a-n", "run-2", "Adding up the counts."));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(steps.at(-1)).toMatch(/:Adding up the counts\.$/);
+      await report(feed, "107 in all.");
+      expect([said(upserts), statuses]).toEqual([["107 in all."], ["200.000:completed"]]);
+    });
+
+    it("posts what it held when the wake-up is silent, never comes, or takes long", async () => {
+      const silent = await begin();
+      await report(silent.feed, "NO_REPLY");
+      expect([said(silent.upserts), silent.statuses]).toEqual([["Two of five done."], ["200.000:completed"]]);
+
+      vi.useRealTimers();
+      const lost = await begin();
+      await lost.feed(pending());
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect([said(lost.upserts), lost.statuses]).toEqual([["Two of five done."], ["200.000:completed"]]);
+
+      vi.useRealTimers();
+      const long = await begin();
+      await vi.advanceTimersByTimeAsync(6 * 60_000);
+      expect([said(long.upserts), long.statuses]).toEqual([["Two of five done."], []]);
+      await report(long.feed, "107 in all.");
+      expect([said(long.upserts), long.statuses]).toEqual([["Two of five done.", "107 in all."], ["200.000:completed"]]);
+    });
+
+    it("ends the wait after an hour", async () => {
+      const { statuses } = await begin();
+      await vi.advanceTimersByTimeAsync(61 * 60_000);
+      expect(statuses).toEqual(["200.000:completed"]);
+    });
+
+    it("does not wait for a background process the agent did not ask to be woken for", async () => {
+      const { upserts, statuses } = await begin(false);
+      expect([said(upserts), statuses]).toEqual([["Two of five done."], ["200.000:completed"]]);
+    });
+
+    it("answers a question asked during the wait at once", async () => {
+      const { runtime, dispatched, upserts, statuses, feed } = await begin();
+      await runtime.handleMessage(mention("How far are you?", "202.000", async () => []));
+      statuses.length = 0;
+      const id = dispatched[1]!.messageId;
+      await feed(run("run-q", id, "running"));
+      await feed(reply("a-q", "run-q", "Three of five."));
+      await feed(run("run-q", id, "completed"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect([said(upserts), statuses]).toEqual([["Three of five."], ["202.000:completed"]]);
+    });
+  });
+
   it("hands a message sent while the agent works to the running turn and settles both with it", async () => {
     process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
     const { runtime, dispatched, modes, statuses, feed } = await setup();
