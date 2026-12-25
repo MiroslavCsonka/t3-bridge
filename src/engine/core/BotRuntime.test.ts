@@ -395,7 +395,18 @@ describe("BotRuntime in locked mode", () => {
         await feed(reply("a-1", "run-1", "Running the tests."));
         await vi.advanceTimersByTimeAsync(50_000);
         expect(upserts).toEqual([]);
-        await vi.advanceTimersByTimeAsync(140_000);
+        await vi.advanceTimersByTimeAsync(80_000);
+        await feed(
+          event("turn-item.updated", {
+            type: "todo_list",
+            id: "l-1",
+            runId: "run-1",
+            nodeId: null,
+            steps: [{ text: "Fix", status: "completed" }, { text: "Test", status: "running" }],
+            updatedAt: later(1000),
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(5_000);
         await feed(reply("a-2", "run-1", "All green."));
         await feed(run("run-1", messageId, "completed"));
         await vi.advanceTimersByTimeAsync(60_000);
@@ -409,8 +420,8 @@ describe("BotRuntime in locked mode", () => {
           : [
               { text: "⏳ Working on it, 1 min so far. Running the tests.", edit: false },
               { text: "⏳ Working on it, 2 min so far. Running the tests.", edit: true },
-              { text: "⏳ Working on it, 3 min so far. Running the tests.", edit: true },
-              { text: "Done after 3 min.", edit: true },
+              { text: "⏳ Working on it, 2 min so far. Running the tests. (2 min ago)\n\n✅ Fix  \n🔄 Test", edit: true },
+              { text: "Done after 2 min.\n\n✅ Fix  \n🔄 Test", edit: true },
             ],
       );
       expect(said(upserts)).toEqual(["All green."]);

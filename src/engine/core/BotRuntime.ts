@@ -207,8 +207,10 @@ export class BotRuntime {
   private readonly runs = new Map<string, OrchestrationV2Run>();
   /** Held runs whose queue was already resumed. */
   private readonly resumedRuns = new Set<string>();
-  /** Timers of the runs whose progress is shown. */
-  private readonly progressTimers = new Map<string, NodeJS.Timeout>();
+  /** The runs whose progress is shown, each with its timer and a way to show it now. */
+  private readonly progress = new Map<string, { readonly timer: NodeJS.Timeout; readonly show: () => void }>();
+  /** The agent's latest task list in each run, as markdown lines. */
+  private readonly steps = new Map<string, string>();
   private readonly children = new Map<
     string,
     { model: ThreadModel; unsubscribe: () => void; source: string; runId: string | null }
@@ -341,7 +343,7 @@ export class BotRuntime {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    for (const timer of this.progressTimers.values()) clearInterval(timer);
+    for (const { timer } of this.progress.values()) clearInterval(timer);
     this.unsubscribeMain?.();
     for (const child of this.children.values()) child.unsubscribe();
     this.children.clear();
@@ -514,6 +516,13 @@ export class BotRuntime {
     }
     if (item.type === "assistant_message" && run !== undefined && this.isWakeRun(run)) {
       this.routeWakeReply(item, keyed, run);
+      return;
+    }
+    if (item.type === "todo_list" && locked()) {
+      if (item.runId === null) return;
+      const icons = { pending: "⬜", running: "🔄", completed: "✅" } as const;
+      this.steps.set(item.runId, item.steps.map((step) => `${icons[step.status]} ${step.text}`).join("  \n"));
+      this.progress.get(item.runId)?.show();
       return;
     }
     if (item.type === "assistant_message" && run !== undefined && locked() && this.unfinished(run)) {
@@ -789,44 +798,45 @@ export class BotRuntime {
 
   /**
    * In locked mode only the final answer is posted, so a long run would look dead. One message
-   * says how long the agent has been working and quotes its latest note.
+   * says how long the agent has been working, quotes its latest note and shows its task list.
    */
   private trackProgress(run: OrchestrationV2Run, status: RunStatus | null) {
     const sent = this.state.sentMessages[run.userMessageId];
     if (status === null || sent === undefined || sent.watched === true) return;
-    const key = `p:${run.id}`;
+    const key = `progress:${run.id}`;
     const started = toMillis(run.startedAt) || Date.parse(sent.at);
-    const minutes = (until: number) => Math.max(1, Math.floor((until - started) / 60_000));
+    const minutes = (from: number, until: number) => Math.floor((until - from) / 60_000);
+    const post = (headline: string) => {
+      const steps = this.steps.get(run.id);
+      const markdown = steps === undefined ? headline : `${headline}\n\n${steps}`;
+      this.enqueue({ key, post: { kind: "notice", markdown } }, run.id);
+    };
     if (status === "running") {
-      if (this.progressTimers.has(run.id)) return;
+      if (this.progress.has(run.id)) return;
       const show = () => {
-        if (Date.now() - started < PROGRESS_AFTER_MS) return;
+        const now = Date.now();
+        if (now - started < PROGRESS_AFTER_MS) return;
         const note = [...this.heldReplies.values()]
-          .flatMap((item) =>
-            item.type === "assistant_message" && item.runId === run.id && !item.streaming ? [item.text] : [],
-          )
+          .flatMap((item) => (item.type === "assistant_message" && item.runId === run.id && !item.streaming ? [item] : []))
           .at(-1);
+        const age = note === undefined ? 0 : minutes(toMillis(note.updatedAt), now);
         const latest =
-          note === undefined || note.includes(SILENT_REPLY)
+          note === undefined || note.text.includes(SILENT_REPLY)
             ? ""
-            : ` ${truncate(note.replace(/\s+/g, " ").trim(), 240)}`;
-        this.enqueue(
-          { key, post: { kind: "notice", markdown: `⏳ Working on it, ${minutes(Date.now())} min so far.${latest}` } },
-          run.id,
-        );
+            : ` ${truncate(note.text.replace(/\s+/g, " ").trim(), 240)}${age > 1 ? ` (${age} min ago)` : ""}`;
+        post(`⏳ Working on it, ${minutes(started, now)} min so far.${latest}`);
       };
       const timer = setInterval(show, PROGRESS_CHECK_MS);
       timer.unref();
-      this.progressTimers.set(run.id, timer);
+      this.progress.set(run.id, { timer, show });
       return;
     }
-    clearInterval(this.progressTimers.get(run.id));
-    this.progressTimers.delete(run.id);
+    clearInterval(this.progress.get(run.id)?.timer);
+    this.progress.delete(run.id);
     // A snapshot read after a restart repeats runs that ended long ago.
     if (sent.status !== "running" || (this.state.posts[key] === undefined && !this.desired.has(key))) return;
-    const ending = status === "completed" ? "Done" : "Stopped";
     const ended = toMillis(run.completedAt) || Date.now();
-    this.enqueue({ key, post: { kind: "notice", markdown: `${ending} after ${minutes(ended)} min.` } }, run.id);
+    post(`${status === "completed" ? "Done" : "Stopped"} after ${Math.max(1, minutes(started, ended))} min.`);
   }
 
   /** In locked mode, the run now working on a request from the same conversation. */
