@@ -997,11 +997,13 @@ export class SlackAdapter implements ChatAdapter {
   async setStep(message: MessageRef, note: string, sessionThreadTs?: string): Promise<void> {
     const threadTs = sessionThreadTs ?? message.ts;
     const step = statusStep(note);
-    if (!message.channel || !threadTs || step === null) return;
+    if (!message.channel || !threadTs) return;
     if (this.quietRequests.get(`${message.channel}:${message.ts}`) === "alert") return;
     const thread = `${message.channel}:${threadTs}`;
-    if (this.steps.get(thread) === step) return;
-    this.steps.set(thread, step);
+    if ((this.steps.get(thread) ?? null) === step) return;
+    // A note that names no step still means the last one is over.
+    if (step === null) this.steps.delete(thread);
+    else this.steps.set(thread, step);
     if (this.runningRequests.has(thread)) await this.setWorking(message.channel, threadTs, true);
   }
 
@@ -1656,19 +1658,29 @@ function isUnsupported(error: unknown) {
   );
 }
 
-/** The agent's note as Slack's status line, which puts the bot's name in front: "is running the tests…". */
+/** Words that end like an activity but aren't one, at the start of a note. */
+const NOT_A_STEP =
+  /^(?:according|anything|bring|during|evening|everything|existing|following|including|interesting|king|missing|morning|nothing|regarding|remaining|ring|something|string|thing)\b/i;
+
+/**
+ * The agent's note as Slack's status line, which puts the bot's name in front: "is running the
+ * tests…". The step may follow what is already done: "I've read both; now running the tests."
+ */
 export function statusStep(note: string): string | null {
-  const sentence = note
+  const step = note
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[*_`#>]/g, "")
-    .trim()
-    .split(/\n|(?<=[.!?:])\s/)[0]!
-    .replace(/[.!?:…]+$/, "")
-    .replace(/^(?:(?:Now|I['’]m|I am|I['’]m now) )(\w)/, (_, first: string) => first.toUpperCase())
-    .trim();
-  if (!/^[A-Z][a-z]+ing\b/.test(sentence)) return null;
-  const step = `is ${sentence[0]!.toLowerCase()}${sentence.slice(1)}`;
-  return step.length < STEP_LIMIT ? `${step}…` : `${step.slice(0, STEP_LIMIT - 1).replace(/\s+\S*$/, "")}…`;
+    .split(/\n|(?<=[.!?:;])\s|,\s+(?=(?:and )?now\b)/i)
+    .map((clause) =>
+      clause
+        .trim()
+        .replace(/[.!?:;…]+$/, "")
+        .replace(/^(?:and )?(?:now,? )?(?:(?:I['’]m|I am) )?(?:now )?/i, ""),
+    )
+    .find((clause) => /^[a-z]+ing\b/i.test(clause) && !NOT_A_STEP.test(clause));
+  if (step === undefined) return null;
+  const line = `is ${step[0]!.toLowerCase()}${step.slice(1)}`;
+  return line.length < STEP_LIMIT ? `${line}…` : `${line.slice(0, STEP_LIMIT - 1).replace(/\s+\S*$/, "")}…`;
 }
 
 export function slackErrorCode(error: unknown): string | undefined {

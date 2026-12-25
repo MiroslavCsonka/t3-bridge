@@ -322,11 +322,11 @@ describe("SlackAdapter run status", () => {
       calls.filter((call) => call.method === "assistant.threads.setStatus").map((call) => call.args.status);
     await adapter.setRunStatus(message, "running", null, "9.1");
     await adapter.setStep(message, "Running the full tests. Then I push.", "9.1");
-    await adapter.setStep(message, "The tests pass.", "9.1");
     expect(calls.at(-1)?.args.loading_messages).toEqual(["is running the full tests…"]);
+    await adapter.setStep(message, "The tests pass.", "9.1");
     await adapter.setRunStatus(message, "completed", "running", "9.1");
     await adapter.setRunStatus({ channel: "C1", ts: "9.3" }, "running", null, "9.1");
-    expect(shown()).toEqual(["is working…", "is running the full tests…", "", "is working…"]);
+    expect(shown()).toEqual(["is working…", "is running the full tests…", "is working…", "", "is working…"]);
     await adapter.stop();
   });
 
@@ -358,7 +358,10 @@ describe("SlackAdapter run status", () => {
   it("turns a note into a status line of at most 50 characters", () => {
     expect(statusStep("I'm fixing **the Sentry hook**:")).toBe("is fixing the Sentry hook…");
     expect(statusStep("Reading [PR 3744](https://x.test/1), then the logs")).toBe("is reading PR 3744, then the logs…");
-    expect(statusStep("The tests pass.")).toBeNull();
+    expect(statusStep("I've read both specs; now waiting for the pause.")).toBe("is waiting for the pause…");
+    expect(statusStep("The specs are read, and now I'm counting ids.")).toBe("is counting ids…");
+    for (const note of ["The tests pass.", "Nothing is missing.", "According to the spec, all is fine."])
+      expect(statusStep(note)).toBeNull();
     const long = statusStep("Checking every order of the last three weeks against the warehouse")!;
     expect(long.length).toBeLessThanOrEqual(50);
     expect(long).toBe("is checking every order of the last three weeks…");
