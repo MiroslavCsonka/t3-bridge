@@ -86,6 +86,8 @@ interface SentRecord {
   readonly at: string;
   /** Where the run's replies go: the chat thread this message started or continued. */
   readonly conversation?: ConversationRef;
+  /** The run this message was handed to while it was working; it has no run of its own. */
+  readonly steeredInto?: string;
 }
 
 interface BotState {
@@ -113,6 +115,8 @@ interface BotState {
 }
 
 const MAX_RECORDS = 1500;
+/** Messages T3 has held longer than this are not worth answering any more. */
+const MAX_HELD_MS = 60 * 60_000;
 /** T3 tools whose result names a thread, task or pull request that later messages the orchestrator. */
 const ORIGIN_TOOLS = new Set([
   "t3_thread_launch",
@@ -196,6 +200,8 @@ export class BotRuntime {
   private main = emptyModel();
   private readonly subagents = new Map<string, OrchestrationV2Subagent>();
   private readonly runs = new Map<string, OrchestrationV2Run>();
+  /** Held runs whose queue was already resumed. */
+  private readonly resumedRuns = new Set<string>();
   private readonly children = new Map<
     string,
     { model: ThreadModel; unsubscribe: () => void; source: string; runId: string | null }
@@ -726,15 +732,59 @@ export class BotRuntime {
       for (const item of answerOnly ? held.slice(-1) : held) this.renderMainItem(item, false);
     }
     if (status !== null) this.updateActivity(run.id, (entry) => applyRunStatus(entry, status));
-    const sent = this.state.sentMessages[run.userMessageId];
-    if (sent === undefined) return;
-    if (status === null || status === sent.status) return;
-    this.state.sentMessages[run.userMessageId] = { ...sent, status };
-    this.options.adapter
-      .setRunStatus(sent.ref, status, sent.status, sent.conversation?.threadTs)
-      .catch((error: unknown) =>
-        this.options.log.warn(`[${this.bot.name}] status reaction`, error),
-      );
+    if (locked()) this.resumeHeldQueue();
+    if (status === null) return;
+    for (const [messageId, sent] of Object.entries(this.state.sentMessages)) {
+      if (messageId !== run.userMessageId && sent.steeredInto !== run.id) continue;
+      if (status === sent.status) continue;
+      this.state.sentMessages[messageId] = { ...sent, status };
+      this.options.adapter
+        .setRunStatus(sent.ref, status, sent.status, sent.conversation?.threadTs)
+        .catch((error: unknown) =>
+          this.options.log.warn(`[${this.bot.name}] status reaction`, error),
+        );
+    }
+  }
+
+  /**
+   * T3 holds the messages waiting behind a run that failed until somebody resumes the queue.
+   * Nobody in chat can, so the bridge does. After a stop the queue stays as T3 left it.
+   */
+  private resumeHeldQueue() {
+    const held = [...this.runs.values()].filter(
+      (run) =>
+        run.queueHeld === true &&
+        run.status === "queued" &&
+        !this.resumedRuns.has(run.id) &&
+        Date.now() - toMillis(run.requestedAt) < MAX_HELD_MS,
+    );
+    if (held.length === 0) return;
+    const last = [...this.runs.values()]
+      .filter((run) => run.status !== "queued" && run.status !== "preparing")
+      .sort((left, right) => right.ordinal - left.ordinal)[0];
+    if (last?.status !== "failed") return;
+    for (const run of held) this.resumedRuns.add(run.id);
+    this.options.t3
+      .dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(Crypto.randomUUID()),
+        threadId: last.threadId,
+      })
+      .catch((error: unknown) => {
+        for (const run of held) this.resumedRuns.delete(run.id);
+        this.options.log.error(`[${this.bot.name}] resuming the queue failed`, error);
+      });
+  }
+
+  /** In locked mode, the run now working on a request from the same conversation. */
+  private steerTarget(conversation: ConversationRef): OrchestrationV2Run | null {
+    if (!locked()) return null;
+    for (const run of this.runs.values()) {
+      if (run.status !== "running") continue;
+      const from = this.state.sentMessages[run.userMessageId]?.conversation;
+      if (from?.id === conversation.id && from.threadTs === conversation.threadTs) return run;
+    }
+    return null;
   }
 
   private trackMessage(message: OrchestrationV2ConversationMessage) {
@@ -1038,6 +1088,7 @@ export class BotRuntime {
       };
       this.scheduleSave();
       const title = this.threadTitle(message, conversation, text, earlier.opening);
+      const target = threadId === null || message.watched === true ? null : this.steerTarget(conversation);
       const prefix = `[${[
         this.options.platformLabel,
         message.userName,
@@ -1049,7 +1100,10 @@ export class BotRuntime {
         ...(locked() && message.watched === true
           ? [`this is an alert from a watched channel and nobody asked you: say briefly what it most likely is and what to check, or reply only ${SILENT_REPLY} if you have nothing useful to add`]
           : []),
-        ...(locked() && message.watched !== true && !message.isDirect && !message.mentionsBot
+        ...(target === null
+          ? []
+          : ["sent while you were still working: if it is meant for you, take it into account now and cover it in your one final answer"]),
+        ...(locked() && target === null && message.watched !== true && !message.isDirect && !message.mentionsBot
           ? [`this reply did not mention you: answer only if it is plainly meant for you and not for another person, otherwise reply only ${SILENT_REPLY}`]
           : []),
         ...(this.options.adapter.exportHint?.(conversation) ?? []),
@@ -1065,28 +1119,39 @@ export class BotRuntime {
         await this.openThread(requestTitle(earlier.opening ?? text), { messageId, text: body, attachments });
       } else {
         threadId ??= await opening!;
-        await this.options.t3.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(Crypto.randomUUID()),
-          createdBy: "user",
-          creationSource: "mobile",
-          threadId: ThreadId.make(threadId),
-          messageId,
-          text: body,
-          attachments,
-          dispatchMode: { type: "queue_after_active" },
-        });
+        const thread = ThreadId.make(threadId);
+        const send = (steer: OrchestrationV2Run | null) =>
+          this.options.t3.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(Crypto.randomUUID()),
+            createdBy: "user",
+            creationSource: "mobile",
+            threadId: thread,
+            messageId,
+            text: body,
+            attachments,
+            dispatchMode:
+              steer === null
+                ? { type: "queue_after_active" }
+                : { type: "steer_active", targetRunId: steer.id },
+          });
+        if (target === null) await send(null);
+        else {
+          this.state.sentMessages[messageId] = { ...this.state.sentMessages[messageId]!, steeredInto: target.id };
+          await send(target).catch(async (error: unknown) => {
+            // The run can end just before the message arrives; then it becomes the next request.
+            log.warn(`[${this.bot.name}] steering failed, queueing instead`, error);
+            const { steeredInto: _, ...sent } = this.state.sentMessages[messageId]!;
+            this.state.sentMessages[messageId] = { ...sent, status: null };
+            await send(null);
+          });
+        }
       }
       if ((this.state.sentMessages[messageId]?.status ?? null) === null) {
         await adapter
           .setRunStatus(message.ref, "running", null, conversation.threadTs)
           .catch(() => {});
-        this.state.sentMessages[messageId] = {
-          ref: message.ref,
-          status: "running",
-          at: new Date().toISOString(),
-          conversation,
-        };
+        this.state.sentMessages[messageId] = { ...this.state.sentMessages[messageId]!, status: "running" };
       }
     } catch (error) {
       this.logUnreachable(error);
