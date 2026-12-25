@@ -16,6 +16,8 @@ export const lockedWatch = (): string[] => channels("T3_BRIDGE_LOCKED_WATCH");
 export const lockedWatchPeople = (): string[] => channels("T3_BRIDGE_LOCKED_WATCH_PEOPLE");
 export const lockedWatchReply = (): string | null => (locked() ? setting("T3_BRIDGE_LOCKED_WATCH_REPLY") : null);
 export const lockedMentions = (): boolean => locked() && setting("T3_BRIDGE_LOCKED_MENTIONS") === "1";
+export const lockedRuntimeMode = (): "approval-required" | "full-access" =>
+  setting("T3_BRIDGE_LOCKED_FULL_ACCESS") === "1" ? "full-access" : "approval-required";
 export const exportTool = (): string | null => setting("T3_BRIDGE_EXPORT_TOOL");
 
 export function lockedRefusal(bot: { readonly platform: string; readonly conversationMode?: string }): string | null {

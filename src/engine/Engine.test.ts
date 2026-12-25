@@ -3,7 +3,7 @@ import * as OS from "node:os";
 import * as Path from "node:path";
 
 import type { ModelSelection } from "@t3tools/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Engine, withTitlePrefix } from "./Engine.ts";
 import type { BotConfig, SecretStore } from "./store.ts";
@@ -118,6 +118,25 @@ describe("Engine opening a conversation thread", () => {
       (launches as Array<{ title: string; threadId?: string }>).find((launch) => launch.title.includes(title))?.threadId;
     expect(idOf("Plain question")).toBeUndefined();
     expect(idOf("With a file")).toMatch(/^thread:project:p1:[0-9a-f-]{36}$/);
+  });
+});
+
+describe("Engine opening a thread in locked mode", () => {
+  it("asks for approvals unless full access is switched on", async () => {
+    const world: World = { projects: [project("p1")], threads: [thread("orchestrator", "p1")], archived: [] };
+    const { engine, launches } = await setup(world);
+    vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T0TEST");
+    try {
+      await engine.createConversationThread("bot-1", "One", first);
+      vi.stubEnv("T3_BRIDGE_LOCKED_FULL_ACCESS", "1");
+      await engine.createConversationThread("bot-1", "Two", { ...first, messageId: "m-2" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const modeOf = (title: string) =>
+      (launches as Array<{ title: string; runtimeMode?: string }>).find((launch) => launch.title.includes(title))
+        ?.runtimeMode;
+    expect([modeOf("One"), modeOf("Two")]).toEqual(["approval-required", "full-access"]);
   });
 });
 
