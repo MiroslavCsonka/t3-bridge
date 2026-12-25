@@ -2,7 +2,7 @@ import * as FS from "node:fs/promises";
 import * as OS from "node:os";
 import * as Path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { makeLogger } from "../log.ts";
 import type { BotConfig } from "../store.ts";
@@ -380,6 +380,40 @@ describe("BotRuntime in locked mode", () => {
       await feed(event("run.updated", { ...first, status: ending }));
       await feed(held);
       expect(commands.filter((type) => type === "queue.resume")).toHaveLength(resumed);
+    }
+  });
+
+  it("shows a long run's progress in one message, but not for an alert nobody asked about", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    for (const watched of [false, true]) {
+      const { runtime, upserts, dispatched, feed } = await setup();
+      await runtime.handleMessage({ ...mention("Fix the PR", "200.000", async () => []), watched });
+      const messageId = dispatched[0]!.messageId;
+      vi.useFakeTimers();
+      try {
+        await feed(run("run-1", messageId, "running"));
+        await feed(reply("a-1", "run-1", "Running the tests."));
+        await vi.advanceTimersByTimeAsync(50_000);
+        expect(upserts).toEqual([]);
+        await vi.advanceTimersByTimeAsync(140_000);
+        await feed(reply("a-2", "run-1", "All green."));
+        await feed(run("run-1", messageId, "completed"));
+        await vi.advanceTimersByTimeAsync(60_000);
+      } finally {
+        vi.useRealTimers();
+      }
+      const notices = upserts.flatMap(({ post, edit }) => (post.kind === "notice" ? [{ text: post.markdown, edit }] : []));
+      expect(notices).toEqual(
+        watched
+          ? []
+          : [
+              { text: "⏳ Working on it, 1 min so far. Running the tests.", edit: false },
+              { text: "⏳ Working on it, 2 min so far. Running the tests.", edit: true },
+              { text: "⏳ Working on it, 3 min so far. Running the tests.", edit: true },
+              { text: "Done after 3 min.", edit: true },
+            ],
+      );
+      expect(said(upserts)).toEqual(["All green."]);
     }
   });
 
