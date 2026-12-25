@@ -34,7 +34,7 @@ import {
 import { categoriesFor, reactionCategoriesOf } from "./core/feedback.ts";
 import { DEFAULT_INSTRUCTIONS } from "./core/render.ts";
 import { RefusedError, type ChatAdapter } from "./core/types.ts";
-import { locked, lockedRefusal } from "./locked.ts";
+import { locked, lockedRefusal, lockedRuntimeMode } from "./locked.ts";
 import { makeLogger } from "./log.ts";
 import {
   ConfigStore,
@@ -261,7 +261,7 @@ export class Engine {
       projectId: ProjectId.make(input.projectId),
       title: input.title.trim() || "Orchestrator",
       modelSelection,
-      runtimeMode: locked() ? "approval-required" : "full-access",
+      runtimeMode: locked() ? lockedRuntimeMode() : "full-access",
       interactionMode: "default",
       workspaceStrategy: { type: "root" },
       initialMessage: {

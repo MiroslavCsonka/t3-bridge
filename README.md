@@ -185,9 +185,13 @@ the `app_mention` event, which the manifest the bridge generates does not includ
   files go to the agent as context whoever wrote them.
 - The bridge refuses to start when the Slack tokens belong to another workspace. Set
   `T3_BRIDGE_LOCKED_BOT_USER` to also pin the bot's user ID.
-- Threads run in T3's approval-required mode, project memory is off, `@Name` in replies is not
+- Threads run in T3's approval-required mode. Buttons are ignored, so an approval can only be given
+  in T3. Set `T3_BRIDGE_LOCKED_FULL_ACCESS=1` to run threads without approvals. Everybody who may
+  ask can then have the agent run anything the account can. Project memory is off, `@Name` in replies is not
   turned into a mention, HTML pages and images the agent shows are not uploaded, the completion
   check mark is left out, and the control panel listens on loopback only.
+- A message sent in a conversation while the agent is working goes into the running turn, and one
+  answer covers both. When a turn fails, messages waiting behind it run next instead of being held.
 - Each mention, refusal and run status is appended to `state/requests.jsonl` in the data
   directory, without message text. Mentions already seen are reloaded from it at start, so a
   mention Slack redelivers after a restart is not answered twice.

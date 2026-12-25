@@ -16,12 +16,14 @@ afterEach(async () => {
 });
 
 async function setup(
-  options: { readonly dispatchError?: Error; readonly duringDispatch?: (messageId: string) => Promise<void> } = {},
+  options: { readonly dispatchError?: Error; readonly refuseSteering?: boolean; readonly duringDispatch?: (messageId: string) => Promise<void> } = {},
 ) {
   const dataDir = await FS.mkdtemp(Path.join(OS.tmpdir(), "t3-bridge-runtime-"));
   dirs.push(dataDir);
   const memoryDir = Path.join(dataDir, "memory");
   const dispatched: Array<{ messageId: string; text: string; attachments: unknown[] }> = [];
+  const modes: unknown[] = [];
+  const commands: string[] = [];
   const uploaded: string[] = [];
   const replies: string[] = [];
   const statuses: string[] = [];
@@ -40,7 +42,11 @@ async function setup(
       messageId?: string;
       text?: string;
       attachments?: unknown[];
+      dispatchMode?: { type: string };
     }) => {
+      commands.push(command.type);
+      if (command.type === "message.dispatch") modes.push(command.dispatchMode);
+      if (options.refuseSteering && command.dispatchMode?.type === "steer_active") throw new Error("run is over");
       if (options.dispatchError !== undefined) throw options.dispatchError;
       if (command.type === "message.dispatch") await options.duringDispatch?.(command.messageId ?? "");
       if (command.type === "message.dispatch")
@@ -99,7 +105,7 @@ async function setup(
     memoryDir: async () => memoryDir,
   });
   await runtime.start();
-  return { runtime, dispatched, uploaded, replies, statuses, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item) };
+  return { runtime, modes, commands, dispatched, uploaded, replies, statuses, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item) };
 }
 
 const alert: EarlierMessage = {
@@ -305,6 +311,10 @@ describe("BotRuntime in locked mode", () => {
       streaming,
       updatedAt: later(1000),
     });
+  const threadReply = (text: string, ts = "201.000"): InboundMessage => ({
+    ...mention(text, ts, async () => []),
+    mentionsBot: false,
+  });
   const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
   const said = (upserts: Array<{ post: OutboundPost }>) =>
     upserts.flatMap(({ post }) => (post.kind === "assistant" ? [post.markdown] : []));
@@ -328,6 +338,49 @@ describe("BotRuntime in locked mode", () => {
     await feed(run("run-1", messageId, "completed"));
     await settle();
     expect(said(upserts)).toEqual(["The answer."]);
+  });
+
+  it("hands a message sent while the agent works to the running turn and settles both with it", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, dispatched, modes, statuses, feed } = await setup();
+    await runtime.handleMessage(mention("Fix the PR", "200.000", async () => []));
+    await feed(run("run-1", dispatched[0]!.messageId, "running"));
+    await runtime.handleMessage(threadReply("Leave the gems alone"));
+    expect(modes).toEqual([{ type: "queue_after_active" }, { type: "steer_active", targetRunId: "run-1" }]);
+    expect(dispatched[1]!.text).toContain("sent while you were still working");
+    expect(dispatched[1]!.text).not.toContain("NO_REPLY");
+    statuses.length = 0;
+    await feed(run("run-1", dispatched[0]!.messageId, "completed"));
+    expect(statuses).toEqual(["200.000:completed", "201.000:completed"]);
+    await runtime.handleMessage(threadReply("Thanks", "202.000"));
+    expect(modes[2]).toEqual({ type: "queue_after_active" });
+  });
+
+  it("queues the message when the turn ended before it arrived", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, dispatched, modes, statuses, replies, feed } = await setup({ refuseSteering: true });
+    await runtime.handleMessage(mention("Fix the PR", "200.000", async () => []));
+    await feed(run("run-1", dispatched[0]!.messageId, "running"));
+    await runtime.handleMessage(threadReply("Leave the gems alone"));
+    expect(modes[2]).toEqual({ type: "queue_after_active" });
+    expect(replies).toEqual([]);
+    statuses.length = 0;
+    await feed(run("run-1", dispatched[0]!.messageId, "completed"));
+    expect(statuses).toEqual(["200.000:completed"]);
+  });
+
+  it("resumes messages held behind a failed run once, but not behind a stopped one", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    for (const [ending, resumed] of [["failed", 1], ["interrupted", 0]] as const) {
+      const { runtime, dispatched, commands, feed } = await setup();
+      await runtime.handleMessage(mention("Fix the PR", "200.000", async () => []));
+      const first = { id: "run-1", ordinal: 1, userMessageId: dispatched[0]!.messageId, threadId: "thread-1" };
+      const held = event("run.updated", { id: "run-2", ordinal: 2, userMessageId: "m-2", status: "queued", queueHeld: true, requestedAt: later(0) });
+      await feed(held);
+      await feed(event("run.updated", { ...first, status: ending }));
+      await feed(held);
+      expect(commands.filter((type) => type === "queue.resume")).toHaveLength(resumed);
+    }
   });
 
   it("does not post the notes of finished runs when a snapshot is read after a restart", async () => {
