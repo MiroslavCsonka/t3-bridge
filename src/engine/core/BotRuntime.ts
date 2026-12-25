@@ -88,8 +88,6 @@ interface SentRecord {
   readonly conversation?: ConversationRef;
   /** The run this message was handed to while it was working; it has no run of its own. */
   readonly steeredInto?: string;
-  /** An alert nobody asked about: no progress is shown for it. */
-  readonly watched?: boolean;
 }
 
 interface BotState {
@@ -119,9 +117,6 @@ interface BotState {
 const MAX_RECORDS = 1500;
 /** Messages T3 has held longer than this are not worth answering any more. */
 const MAX_HELD_MS = 60 * 60_000;
-/** In locked mode, a run that takes longer than this shows a progress message, updated every minute. */
-const PROGRESS_AFTER_MS = 60_000;
-const PROGRESS_CHECK_MS = 15_000;
 /** T3 tools whose result names a thread, task or pull request that later messages the orchestrator. */
 const ORIGIN_TOOLS = new Set([
   "t3_thread_launch",
@@ -207,10 +202,6 @@ export class BotRuntime {
   private readonly runs = new Map<string, OrchestrationV2Run>();
   /** Held runs whose queue was already resumed. */
   private readonly resumedRuns = new Set<string>();
-  /** The runs whose progress is shown, each with its timer and a way to show it now. */
-  private readonly progress = new Map<string, { readonly timer: NodeJS.Timeout; readonly show: () => void }>();
-  /** The agent's latest task list in each run, as markdown lines. */
-  private readonly steps = new Map<string, string>();
   private readonly children = new Map<
     string,
     { model: ThreadModel; unsubscribe: () => void; source: string; runId: string | null }
@@ -343,7 +334,6 @@ export class BotRuntime {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    for (const { timer } of this.progress.values()) clearInterval(timer);
     this.unsubscribeMain?.();
     for (const child of this.children.values()) child.unsubscribe();
     this.children.clear();
@@ -516,13 +506,6 @@ export class BotRuntime {
     }
     if (item.type === "assistant_message" && run !== undefined && this.isWakeRun(run)) {
       this.routeWakeReply(item, keyed, run);
-      return;
-    }
-    if (item.type === "todo_list" && locked()) {
-      if (item.runId === null) return;
-      const icons = { pending: "⬜", running: "🔄", completed: "✅" } as const;
-      this.steps.set(item.runId, item.steps.map((step) => `${icons[step.status]} ${step.text}`).join("  \n"));
-      this.progress.get(item.runId)?.show();
       return;
     }
     if (item.type === "assistant_message" && run !== undefined && locked() && this.unfinished(run)) {
@@ -749,10 +732,7 @@ export class BotRuntime {
       for (const item of answerOnly ? held.slice(-1) : held) this.renderMainItem(item, false);
     }
     if (status !== null) this.updateActivity(run.id, (entry) => applyRunStatus(entry, status));
-    if (locked()) {
-      this.resumeHeldQueue();
-      this.trackProgress(run, status);
-    }
+    if (locked()) this.resumeHeldQueue();
     if (status === null) return;
     for (const [messageId, sent] of Object.entries(this.state.sentMessages)) {
       if (messageId !== run.userMessageId && sent.steeredInto !== run.id) continue;
@@ -794,49 +774,6 @@ export class BotRuntime {
         for (const run of held) this.resumedRuns.delete(run.id);
         this.options.log.error(`[${this.bot.name}] resuming the queue failed`, error);
       });
-  }
-
-  /**
-   * In locked mode only the final answer is posted, so a long run would look dead. One message
-   * says how long the agent has been working, quotes its latest note and shows its task list.
-   */
-  private trackProgress(run: OrchestrationV2Run, status: RunStatus | null) {
-    const sent = this.state.sentMessages[run.userMessageId];
-    if (status === null || sent === undefined || sent.watched === true) return;
-    const key = `progress:${run.id}`;
-    const started = toMillis(run.startedAt) || Date.parse(sent.at);
-    const minutes = (from: number, until: number) => Math.floor((until - from) / 60_000);
-    const post = (headline: string) => {
-      const steps = this.steps.get(run.id);
-      const markdown = steps === undefined ? headline : `${headline}\n\n${steps}`;
-      this.enqueue({ key, post: { kind: "notice", markdown } }, run.id);
-    };
-    if (status === "running") {
-      if (this.progress.has(run.id)) return;
-      const show = () => {
-        const now = Date.now();
-        if (now - started < PROGRESS_AFTER_MS) return;
-        const note = [...this.heldReplies.values()]
-          .flatMap((item) => (item.type === "assistant_message" && item.runId === run.id && !item.streaming ? [item] : []))
-          .at(-1);
-        const age = note === undefined ? 0 : minutes(toMillis(note.updatedAt), now);
-        const latest =
-          note === undefined || note.text.includes(SILENT_REPLY)
-            ? ""
-            : ` ${truncate(note.text.replace(/\s+/g, " ").trim(), 240)}${age > 1 ? ` (${age} min ago)` : ""}`;
-        post(`⏳ Working on it, ${minutes(started, now)} min so far.${latest}`);
-      };
-      const timer = setInterval(show, PROGRESS_CHECK_MS);
-      timer.unref();
-      this.progress.set(run.id, { timer, show });
-      return;
-    }
-    clearInterval(this.progress.get(run.id)?.timer);
-    this.progress.delete(run.id);
-    // A snapshot read after a restart repeats runs that ended long ago.
-    if (sent.status !== "running" || (this.state.posts[key] === undefined && !this.desired.has(key))) return;
-    const ended = toMillis(run.completedAt) || Date.now();
-    post(`${status === "completed" ? "Done" : "Stopped"} after ${Math.max(1, minutes(started, ended))} min.`);
   }
 
   /** In locked mode, the run now working on a request from the same conversation. */
@@ -1148,7 +1085,6 @@ export class BotRuntime {
         status: null,
         at: new Date().toISOString(),
         conversation,
-        ...(message.watched === true ? { watched: true } : {}),
       };
       this.scheduleSave();
       const title = this.threadTitle(message, conversation, text, earlier.opening);
