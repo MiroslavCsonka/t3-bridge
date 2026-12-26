@@ -30,6 +30,8 @@ export interface InboundMessage {
   readonly ref: MessageRef;
   readonly userId: string;
   readonly userName: string;
+  readonly userTitle?: string;
+  readonly channel?: { readonly name: string; readonly about?: string };
   /** Direct messages can claim an unowned bot; channel messages cannot. */
   readonly isDirect: boolean;
   /** In a shared channel, strangers only get an answer when they address the bot. */

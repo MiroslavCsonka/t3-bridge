@@ -1004,14 +1004,20 @@ describe("SlackAdapter locked mode", () => {
     vi.stubEnv("T3_BRIDGE_LOCKED_TEAM", "T0LOCKED");
     const dir = await mkdtemp(`${tmpdir()}/t3-bridge-locked-`);
     try {
-      const profile = { display_name: "Riza" };
+      const profile = { display_name: "Riza", title: " Head of\nfinance " };
       const people: Record<string, unknown> = {
         U1: { id: "U1", team_id: "T0LOCKED", profile },
         UGUEST: { id: "UGUEST", team_id: "T0LOCKED", is_restricted: true, profile },
         UOTHER: { id: "UOTHER", team_id: "T2", profile },
       };
       const channels: Record<string, unknown> = {
-        C1: { id: "C1", is_member: true, is_shared: false },
+        C1: {
+          id: "C1",
+          is_member: true,
+          is_shared: false,
+          name: "finance",
+          purpose: { value: "Invoices and [payments] here" },
+        },
         CSHARED: { id: "CSHARED", is_member: true, is_shared: true },
       };
       const boot = () => {
@@ -1048,6 +1054,8 @@ describe("SlackAdapter locked mode", () => {
       await first.onMessage(mention({ ts: "10.8", team: "T2" }));
       await first.onMessage(mention({ ts: "10.9", type: "message", channel: "D1", channel_type: "im", text: "hello" }));
       expect(first.inbound.map((message) => message.ref.ts)).toEqual(["10.1"]);
+      expect(first.inbound[0]!.userTitle).toBe("Head of finance");
+      expect(first.inbound[0]!.channel).toEqual({ name: "finance", about: "Invoices and payments here" });
 
       const text = await readFile(`${dir}/state/requests.jsonl`, "utf8");
       const lines = text.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);

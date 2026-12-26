@@ -154,7 +154,7 @@ export class SlackAdapter implements ChatAdapter {
     const tool = exportTool();
     if (tool === null) return exportHint(conversation);
     const dir = exportDirectory(conversation);
-    return dir ? [`For requested CSVs use ${tool} for ${dir}. Include the returned path as [CSV](absolute-path) for automatic Slack upload. Never show a raw path. Only one concise final answer.`] : [];
+    return dir ? [`exports ${dir}`] : [];
   };
   readonly mentionHint = "write @Name to notify someone";
   private readonly web: WebClient;
@@ -411,6 +411,7 @@ export class SlackAdapter implements ChatAdapter {
     }
     const info = await this.web.conversations.info({ channel: event.channel });
     if (!internalChannel(info.channel)) return deny("channel");
+    const channel = channelContext(info.channel);
     const text = decodeSlackText(slackMessageText(event as SlackThreadMessage)).trim();
     if (!text) return;
     const now = Date.now();
@@ -447,6 +448,7 @@ export class SlackAdapter implements ChatAdapter {
       ref,
       userId: sender ?? "alert",
       userName: source,
+      ...(channel ? { channel } : {}),
       isDirect: false,
       mentionsBot: false,
       watched: true,
@@ -490,6 +492,8 @@ export class SlackAdapter implements ChatAdapter {
     const mention = this.botUserId ? `<@${this.botUserId}>` : null;
     const rawText = event.text ?? "";
     const mentionsBot = mention !== null && rawText.includes(mention);
+    let userTitle = "";
+    let channel: InboundMessage["channel"];
     if (locked()) {
       const deny = (reason: string) =>
         this.ledger?.append("denied", eventKey, { channel: event.channel, user: event.user ?? null, reason });
@@ -507,9 +511,11 @@ export class SlackAdapter implements ChatAdapter {
       if ((!direct && !mentioned && !followUp) || (event.team && event.team !== this.teamId)) return deny("scope");
       const user = await this.web.users.info({ user: event.user });
       if (!fullMember(user.user, lockedTeam())) return deny("member");
+      userTitle = headerText(user.user?.profile?.title, 80);
       if (!direct) {
         const info = await this.web.conversations.info({ channel: event.channel });
         if (!internalChannel(info.channel)) return deny("channel");
+        channel = channelContext(info.channel);
       }
       this.ledger?.append("received", eventKey, {
         channel: event.channel,
@@ -531,6 +537,8 @@ export class SlackAdapter implements ChatAdapter {
       ref: { channel: event.channel, ts: event.ts },
       userId: event.user,
       userName: await this.userName(event.user),
+      ...(userTitle ? { userTitle } : {}),
+      ...(channel ? { channel } : {}),
       isDirect,
       mentionsBot,
       text: [
@@ -1646,6 +1654,19 @@ function decodeSlackText(text: string) {
 }
 
 /** Errors that mean this workspace or app cannot use a method at all, as opposed to a blip. */
+function headerText(text: string | undefined, limit: number) {
+  return decodeSlackText(text ?? "").replace(/[\[\]\s]+/g, " ").trim().slice(0, limit);
+}
+
+function channelContext(
+  channel: { name?: string; purpose?: { value?: string }; topic?: { value?: string } } | undefined,
+): InboundMessage["channel"] {
+  const name = headerText(channel?.name, 80);
+  if (!name) return undefined;
+  const about = headerText(channel?.purpose?.value || channel?.topic?.value, 200);
+  return about ? { name, about } : { name };
+}
+
 function isUnsupported(error: unknown) {
   const code = slackErrorCode(error);
   return (
