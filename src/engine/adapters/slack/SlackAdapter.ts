@@ -161,6 +161,7 @@ export class SlackAdapter implements ChatAdapter {
   private socket: SocketModeClient | null = null;
   private handlers: AdapterHandlers | null = null;
   private botUserId = "";
+  private botId = "";
   private teamId = "";
   private readonly userNames = new Map<string, string>();
   /** The workspace's members by name, for turning the agent's `@Name` into a mention. */
@@ -300,6 +301,7 @@ export class SlackAdapter implements ChatAdapter {
     try {
       const auth = await this.web.auth.test();
       this.botUserId = auth.user_id ?? "";
+      this.botId = auth.bot_id ?? "";
       this.teamId = auth.team_id ?? "";
       if (
         locked() &&
@@ -462,6 +464,7 @@ export class SlackAdapter implements ChatAdapter {
       (event.subtype === undefined || event.subtype === "bot_message") &&
       (event.bot_id !== undefined || lockedWatchPeople().includes(event.channel)) &&
       event.user !== this.botUserId &&
+      !(this.botId && event.bot_id === this.botId) &&
       !(this.botUserId && (event.text ?? "").includes(`<@${this.botUserId}>`))
     );
   }

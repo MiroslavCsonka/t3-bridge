@@ -1155,10 +1155,12 @@ describe("SlackAdapter locked mode", () => {
         const made = setup({ dataDir: dir });
         const internals = made.adapter as unknown as {
           botUserId: string;
+          botId: string;
           teamId: string;
           web: { users: { info: unknown }; conversations: { info: unknown } };
         };
         internals.botUserId = "UBOT";
+        internals.botId = "BSELF";
         internals.teamId = "T0LOCKED";
         internals.web.users.info = async ({ user }: { user: string }) => ({ user: people[user] });
         internals.web.conversations.info = async ({ channel }: { channel: string }) => ({
@@ -1196,6 +1198,7 @@ describe("SlackAdapter locked mode", () => {
       await here.onMessage(alert({ ts: "40.3", text: "", attachments: [{ fallback: "Check failed: SHOP SITE uptime" }] }));
       await here.onMessage(alert({ ts: "40.4", thread_ts: "40.1", text: "a reply under the alert" }));
       await here.onMessage(alert({ ts: "40.5", user: "UBOT", text: "the bot's own post" }));
+      await here.onMessage(alert({ ts: "40.55", bot_id: "BSELF", username: "The bot's app", text: "Some messages sent by this application are not displayed" }));
       await here.onMessage(alert({ ts: "40.6", channel: "C1" }));
       await here.onMessage(alert({ ts: "40.7", channel: "CSHARED" }));
       await here.onMessage(alert({ ts: "40.8", subtype: undefined, bot_id: undefined, user: "UGUEST", text: "is checkout down?" }));
