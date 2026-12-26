@@ -305,12 +305,12 @@ describe("BotRuntime in locked mode", () => {
   });
   const run = (id: string, userMessageId: string, status: string) =>
     event("run.updated", { id, userMessageId, status });
-  const reply = (id: string, runId: string, text: string, streaming = false) =>
+  const reply = (id: string, runId: string, text: string, streaming = false, nodeId: string | null = null) =>
     event("turn-item.updated", {
       type: "assistant_message",
       id,
       runId,
-      nodeId: null,
+      nodeId,
       text,
       streaming,
       updatedAt: later(1000),
@@ -525,6 +525,20 @@ describe("BotRuntime in locked mode", () => {
     await feed(run("run-6", id, "completed"));
     await settle();
     expect(said(upserts)).toEqual([]);
+  });
+
+  it("keeps the answer when a subagent of the run ends with NO_REPLY", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, upserts, dispatched, feed } = await setup();
+    await runtime.handleMessage(mention("Anything new?", "204.500", async () => []));
+    const id = dispatched[0]!.messageId;
+    await feed(run("run-6", id, "running"));
+    await feed(event("node.updated", { id: "sub-1", kind: "subagent", parentNodeId: null }));
+    await feed(reply("n-1", "run-6", "The answer."));
+    await feed(reply("n-2", "run-6", "NO_REPLY", false, "sub-1"));
+    await feed(run("run-6", id, "completed"));
+    await settle();
+    expect(said(upserts)).toEqual(["The answer."]);
   });
 
   it("does not post the notes of finished runs when a snapshot is read after a restart", async () => {
