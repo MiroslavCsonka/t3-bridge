@@ -34,6 +34,7 @@ import {
   ORCHESTRATOR_REMINDER,
   SILENT_REPLY,
   approvalPost,
+  isSilentReply,
   postFingerprint,
   postForTurnItem,
   questionPost,
@@ -538,6 +539,10 @@ export class BotRuntime {
     const keyed = postForTurnItem(item, this.renderContext(this.state.threadId!, this.main));
     if (keyed === null) {
       this.heldReplies.delete(item.id);
+      // Without this the note before a silent answer would be posted as the answer.
+      if (locked() && item.type === "assistant_message" && !item.streaming && isSilentReply(item.text, false))
+        for (const held of this.heldReplies.values())
+          if (held.runId === item.runId) this.heldReplies.delete(held.id);
       return;
     }
     if (item.type === "assistant_message" && run !== undefined && this.isWakeRun(run)) {

@@ -513,6 +513,20 @@ describe("BotRuntime in locked mode", () => {
     }
   });
 
+  it("posts nothing when a run ends with NO_REPLY after a note", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, upserts, dispatched, feed } = await setup();
+    await runtime.handleMessage(mention("Anything new?", "204.000", async () => []));
+    const id = dispatched[0]!.messageId;
+    await feed(run("run-6", id, "running"));
+    await feed(reply("n-1", "run-6", "Reading the open problems"));
+    await feed(reply("n-2", "run-6", "No change. Saving the summary."));
+    await feed(reply("n-3", "run-6", "NO_REPLY"));
+    await feed(run("run-6", id, "completed"));
+    await settle();
+    expect(said(upserts)).toEqual([]);
+  });
+
   it("does not post the notes of finished runs when a snapshot is read after a restart", async () => {
     process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
     const { runtime, upserts, dispatched, feed } = await setup();
