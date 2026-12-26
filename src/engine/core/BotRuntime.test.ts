@@ -32,10 +32,16 @@ async function setup(
   const upserts: Array<{ post: OutboundPost; edit: boolean; threadTs: string | undefined }> = [];
   let postCount = 0;
   let feed: ((item: unknown) => Promise<void>) | null = null;
+  let stream: { onError: (error: unknown) => void; onOpen: () => void } | null = null;
   const lines: string[] = [];
   const t3 = {
-    subscribeThread: (input: { onItem: (item: unknown) => Promise<void> }) => {
+    subscribeThread: (input: {
+      onItem: (item: unknown) => Promise<void>;
+      onError: (error: unknown) => void;
+      onOpen: () => void;
+    }) => {
       feed = input.onItem;
+      stream = input;
       return () => {};
     },
     dispatch: async (command: {
@@ -109,7 +115,7 @@ async function setup(
     memoryDir: async () => memoryDir,
   });
   await runtime.start();
-  return { runtime, modes, commands, dispatched, uploaded, replies, statuses, steps, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item) };
+  return { runtime, modes, commands, dispatched, uploaded, replies, statuses, steps, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item), stream: () => stream! };
 }
 
 const alert: EarlierMessage = {
@@ -617,6 +623,16 @@ describe("BotRuntime in locked mode", () => {
       replyTo: { channel: "C1", ts: "230.000" },
     });
     expect(dispatched[1]!.text).toMatch(/^\[Slack · Riza \(Finance manager\) · #finance · thread "[^"]*"\]\n/);
+  });
+
+  it("drops a thread stream error once the stream is opened again", async () => {
+    const { runtime, dispatched, stream } = await setup();
+    await runtime.handleMessage(mention("What changed?", "240.000", async () => []));
+    expect(dispatched).toHaveLength(1);
+    stream().onError(new Error("SocketCloseError: 1001"));
+    expect(runtime.lastError).toContain("Thread stream");
+    stream().onOpen();
+    expect(runtime.lastError).toBeNull();
   });
 
   it("still posts every message as it is written when not locked", async () => {

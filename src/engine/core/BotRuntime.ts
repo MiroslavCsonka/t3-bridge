@@ -383,6 +383,9 @@ export class BotRuntime {
       onError: (error) => {
         this.lastError = `Thread stream: ${String(error)}`.slice(0, 300);
       },
+      onOpen: () => {
+        if (this.lastError?.startsWith("Thread stream:")) this.lastError = null;
+      },
     });
   }
 
