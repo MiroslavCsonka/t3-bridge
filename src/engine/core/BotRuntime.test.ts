@@ -32,10 +32,16 @@ async function setup(
   const upserts: Array<{ post: OutboundPost; edit: boolean; threadTs: string | undefined }> = [];
   let postCount = 0;
   let feed: ((item: unknown) => Promise<void>) | null = null;
+  let stream: { onError: (error: unknown) => void; onOpen: () => void } | null = null;
   const lines: string[] = [];
   const t3 = {
-    subscribeThread: (input: { onItem: (item: unknown) => Promise<void> }) => {
+    subscribeThread: (input: {
+      onItem: (item: unknown) => Promise<void>;
+      onError: (error: unknown) => void;
+      onOpen: () => void;
+    }) => {
       feed = input.onItem;
+      stream = input;
       return () => {};
     },
     dispatch: async (command: {
@@ -109,7 +115,7 @@ async function setup(
     memoryDir: async () => memoryDir,
   });
   await runtime.start();
-  return { runtime, modes, commands, dispatched, uploaded, replies, statuses, steps, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item) };
+  return { runtime, modes, commands, dispatched, uploaded, replies, statuses, steps, posts, upserts, memoryDir, lines, feed: (item: unknown) => feed!(item), stream: () => stream! };
 }
 
 const alert: EarlierMessage = {
@@ -477,8 +483,7 @@ describe("BotRuntime in locked mode", () => {
     await feed(run("run-1", dispatched[0]!.messageId, "running"));
     await runtime.handleMessage(threadReply("Leave the gems alone"));
     expect(modes).toEqual([{ type: "queue_after_active" }, { type: "steer_active", targetRunId: "run-1" }]);
-    expect(dispatched[1]!.text).toContain("sent while you were still working");
-    expect(dispatched[1]!.text).not.toContain("NO_REPLY");
+    expect(dispatched[1]!.text).toMatch(/^\[[^\]]* · sent mid-run\]\n/);
     statuses.length = 0;
     await feed(run("run-1", dispatched[0]!.messageId, "completed"));
     expect(statuses).toEqual(["200.000:completed", "201.000:completed"]);
@@ -603,9 +608,8 @@ describe("BotRuntime in locked mode", () => {
     const { runtime, upserts, dispatched, feed } = await setup();
     await runtime.handleMessage(mention("What changed?", "210.000", async () => []));
     await runtime.handleMessage({ ...mention("Thanks Sam!", "211.000", async () => []), mentionsBot: false });
-    expect(dispatched[0]!.text).not.toContain("did not mention you");
-    expect(dispatched[1]!.text).toContain("did not mention you");
-    expect(dispatched[1]!.text).toContain("NO_REPLY");
+    expect(dispatched[0]!.text).not.toContain("not mentioned");
+    expect(dispatched[1]!.text).toMatch(/^\[[^\]]* · not mentioned\]\n/);
     await feed(run("run-3", dispatched[1]!.messageId, "running"));
     await feed(reply("c-1", "run-3", "NO_REPLY"));
     await feed(run("run-3", dispatched[1]!.messageId, "completed"));
@@ -623,9 +627,40 @@ describe("BotRuntime in locked mode", () => {
       replyTo: null,
     });
     expect(dispatched).toHaveLength(1);
-    expect(dispatched[0]!.text).toContain("alert from a watched channel");
-    expect(dispatched[0]!.text).toContain("NO_REPLY");
-    expect(dispatched[0]!.text).not.toContain("did not mention you");
+    expect(dispatched[0]!.text).toMatch(/^\[[^\]]* · alert, nobody asked you\]\n/);
+    expect(dispatched[0]!.text).not.toContain("not mentioned");
+  });
+
+  it("names the sender's job title and the channel, with what the channel is for on the first message only", async () => {
+    process.env.T3_BRIDGE_LOCKED_TEAM = "T0LOCKED";
+    const { runtime, dispatched, feed } = await setup();
+    const asked = {
+      userTitle: "Finance manager",
+      channel: { name: "finance", about: "Questions about invoices" },
+      replyTo: null,
+    };
+    await runtime.handleMessage({ ...mention("How many invoices?", "230.000", async () => []), ...asked });
+    expect(dispatched[0]!.text).toMatch(
+      /^\[Slack · Riza \(Finance manager\) · #finance: Questions about invoices · new thread "[^"]*"\]\nHow many invoices\?$/,
+    );
+    await feed(run("run-5", dispatched[0]!.messageId, "completed"));
+    await settle();
+    await runtime.handleMessage({
+      ...mention("And last month?", "231.000", async () => []),
+      ...asked,
+      replyTo: { channel: "C1", ts: "230.000" },
+    });
+    expect(dispatched[1]!.text).toMatch(/^\[Slack · Riza \(Finance manager\) · #finance · thread "[^"]*"\]\n/);
+  });
+
+  it("drops a thread stream error once the stream is opened again", async () => {
+    const { runtime, dispatched, stream } = await setup();
+    await runtime.handleMessage(mention("What changed?", "240.000", async () => []));
+    expect(dispatched).toHaveLength(1);
+    stream().onError(new Error("SocketCloseError: 1001"));
+    expect(runtime.lastError).toContain("Thread stream");
+    stream().onOpen();
+    expect(runtime.lastError).toBeNull();
   });
 
   it("still posts every message as it is written when not locked", async () => {

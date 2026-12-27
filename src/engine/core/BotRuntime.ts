@@ -229,6 +229,7 @@ export class BotRuntime {
     { model: ThreadModel; unsubscribe: () => void; source: string; runId: string | null }
   >();
   private unsubscribeMain: (() => void) | null = null;
+  private channelDescribed = false;
   private readonly desired = new Map<string, { post: OutboundPost; runId: string | null }>();
   /** Wake-up messages T3 sends when delegated work finishes, mapped to the run that delegated it. */
   private readonly wakeParents = new Map<string, string>();
@@ -383,6 +384,9 @@ export class BotRuntime {
       onItem: (item) => this.handleMainItem(item),
       onError: (error) => {
         this.lastError = `Thread stream: ${String(error)}`.slice(0, 300);
+      },
+      onOpen: () => {
+        if (this.lastError?.startsWith("Thread stream:")) this.lastError = null;
       },
     });
   }
@@ -1259,24 +1263,28 @@ export class BotRuntime {
       const target = threadId === null || message.watched === true ? null : this.steerTarget(conversation);
       const prefix = `[${[
         this.options.platformLabel,
-        message.userName,
+        message.userTitle ? `${message.userName} (${message.userTitle})` : message.userName,
+        ...(message.channel
+          ? [`#${message.channel.name}${this.channelDescribed || !message.channel.about ? "" : `: ${message.channel.about}`}`]
+          : locked() && message.isDirect
+            ? ["direct message"]
+            : []),
         ...(title === null
           ? []
           : [`${message.replyTo === null ? "new thread" : "thread"} "${title}"`]),
         ...(this.bot.reminder && !locked() ? ["delegate via subagents, brief them from project memory"] : []),
         ...(locked() ? [] : [`on wake-ups that need nothing from the user, reply only ${SILENT_REPLY}`]),
         ...(locked() && message.watched === true
-          ? [`this is an alert from a watched channel and nobody asked you: say briefly what it most likely is and what to check, or reply only ${SILENT_REPLY} if you have nothing useful to add`]
+          ? ["alert, nobody asked you"]
           : []),
-        ...(target === null
-          ? []
-          : ["sent while you were still working: if it is meant for you, take it into account now and cover it in your one final answer"]),
+        ...(target === null ? [] : ["sent mid-run"]),
         ...(locked() && target === null && message.watched !== true && !message.isDirect && !message.mentionsBot
-          ? [`this reply did not mention you: answer only if it is plainly meant for you and not for another person, otherwise reply only ${SILENT_REPLY}`]
+          ? ["not mentioned"]
           : []),
         ...(this.options.adapter.exportHint?.(conversation) ?? []),
         ...(!locked() && this.options.adapter.mentionHint ? [this.options.adapter.mentionHint] : []),
       ].join(" · ")}]\n`;
+      if (message.channel) this.channelDescribed = true;
       // Recorded before dispatching: the run's first events can arrive before dispatch returns.
       recorded = messageId;
       this.recordActivity(

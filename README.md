@@ -203,8 +203,20 @@ the `app_mention` event, which the manifest the bridge generates does not includ
   directory, without message text. Mentions already seen are reloaded from it at start, so a
   mention Slack redelivers after a restart is not answered twice.
 
-Set `T3_BRIDGE_EXPORT_TOOL` to the name of a tool your agent uses to write exports, and each
-request tells the agent to use it for the thread's export directory.
+Each request starts with one line in square brackets that holds facts and no instructions: the
+platform, the sender's name with their job title in brackets, the channel (with its description
+on the first message of a conversation) or `direct message`, and the thread's title. It can end
+with these labels. Say what each one means in your agent's own instructions:
+
+- `not mentioned`: a reply that does not mention the bot, in a thread the bot answered in or
+  under a message the bot posted itself, such as a scheduled report. It may be meant for someone
+  else, and the agent can stay silent by replying only `NO_REPLY`. Such replies reach the agent
+  only with `T3_BRIDGE_LOCKED_REPLIES=1`, and only when they mention nobody else.
+- `alert, nobody asked you`: a post in a watched channel. `NO_REPLY` keeps the bot silent.
+- `sent mid-run`: the message arrived while the agent was working and went into the running turn.
+- `exports <directory>`: where files for this thread go. It appears when `T3_BRIDGE_EXPORT_TOOL`
+  is set, for an agent with its own export tools. A file the agent links from that directory as
+  `[label](absolute-path)` is uploaded to the thread.
 
 ## Project memory
 

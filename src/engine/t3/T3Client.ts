@@ -51,6 +51,7 @@ interface Subscription {
   readonly open: (client: WsClient) => Stream.Stream<unknown, unknown>;
   readonly onItem: (item: unknown) => Promise<void>;
   readonly onError: (error: unknown) => void;
+  readonly onOpen: () => void;
   fiber: Fiber.Fiber<unknown, unknown> | null;
 }
 
@@ -216,6 +217,7 @@ export class T3Client {
     readonly afterSequence: () => number | undefined;
     readonly onItem: (item: OrchestrationV2ThreadStreamItem) => Promise<void>;
     readonly onError: (error: unknown) => void;
+    readonly onOpen?: () => void;
   }): () => void {
     const subscription: Subscription = {
       open: (client) => {
@@ -227,6 +229,7 @@ export class T3Client {
       },
       onItem: (item) => input.onItem(item as OrchestrationV2ThreadStreamItem),
       onError: input.onError,
+      onOpen: input.onOpen ?? (() => {}),
       fiber: null,
     };
     this.subscriptions.add(subscription);
@@ -260,6 +263,7 @@ export class T3Client {
       Effect.forever,
     );
     subscription.fiber = Effect.runFork(program);
+    subscription.onOpen();
   }
 
   private waitForSession(timeoutMs: number): Promise<{ client: WsClient; scope: Scope.Closeable }> {
