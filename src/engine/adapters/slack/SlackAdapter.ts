@@ -132,6 +132,7 @@ interface SlackEventMessage {
   text?: string;
   ts: string;
   thread_ts?: string;
+  parent_user_id?: string;
   team?: string;
   attachments?: SlackSharedMessage[];
   files?: SlackFile[];
@@ -505,7 +506,8 @@ export class SlackAdapter implements ChatAdapter {
         chatter &&
         event.thread_ts !== undefined &&
         event.thread_ts !== event.ts &&
-        this.answeredThreads.has(`${event.channel}:${event.thread_ts}`) &&
+        (this.answeredThreads.has(`${event.channel}:${event.thread_ts}`) ||
+          (this.botUserId !== "" && event.parent_user_id === this.botUserId)) &&
         mentionedIds(rawText).length === 0;
       if (chatter && !followUp) return;
       if ((!direct && !mentioned && !followUp) || (event.team && event.team !== this.teamId)) return deny("scope");

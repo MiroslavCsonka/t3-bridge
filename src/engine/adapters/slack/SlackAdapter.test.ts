@@ -1124,10 +1124,15 @@ describe("SlackAdapter locked mode", () => {
       await first.onMessage(said({ ts: "30.4", thread_ts: "30.1", user: "UGUEST" }));
       await first.onMessage(said({ ts: "40.2", thread_ts: "40.1" }));
       await first.onMessage(said({ ts: "50.1" }));
+      await first.onMessage(said({ ts: "60.2", thread_ts: "60.1", parent_user_id: "U1" }));
       expect(first.inbound.map((message) => [message.ref.ts, message.mentionsBot])).toEqual([
         ["30.1", true],
         ["30.2", false],
       ]);
+      await first.onMessage(said({ ts: "70.2", thread_ts: "70.1", parent_user_id: "UBOT", text: "that is fixed now" }));
+      await first.onMessage(said({ ts: "70.3", thread_ts: "70.1", parent_user_id: "UBOT", text: "<@U2> can you look" }));
+      expect(first.inbound.map((message) => message.ref.ts)).toEqual(["30.1", "30.2", "70.2"]);
+      expect(first.inbound[2]!.replyTo).toEqual({ channel: "C1", ts: "70.1" });
       await first.adapter.setRunStatus({ channel: "C1", ts: "30.1" }, "running", null);
       await first.adapter.setRunStatus({ channel: "C1", ts: "30.2" }, "running", null, "30.1");
       expect(first.calls.filter((call) => call.method === "reactions.add").map((call) => call.args.timestamp)).toEqual(["30.1"]);
@@ -1142,6 +1147,7 @@ describe("SlackAdapter locked mode", () => {
         ["received", "C1:30.1", null],
         ["received", "C1:30.2", null],
         ["denied", "C1:30.4", "member"],
+        ["received", "C1:70.2", null],
         ["received", "C1:30.5", null],
       ]);
     } finally {

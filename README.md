@@ -208,8 +208,10 @@ platform, the sender's name with their job title in brackets, the channel (with 
 on the first message of a conversation) or `direct message`, and the thread's title. It can end
 with these labels. Say what each one means in your agent's own instructions:
 
-- `not mentioned`: a reply in a thread the bot answered in that does not mention the bot. It may
-  be meant for someone else, and the agent can stay silent by replying only `NO_REPLY`.
+- `not mentioned`: a reply that does not mention the bot, in a thread the bot answered in or
+  under a message the bot posted itself, such as a scheduled report. It may be meant for someone
+  else, and the agent can stay silent by replying only `NO_REPLY`. Such replies reach the agent
+  only with `T3_BRIDGE_LOCKED_REPLIES=1`, and only when they mention nobody else.
 - `alert, nobody asked you`: a post in a watched channel. `NO_REPLY` keeps the bot silent.
 - `sent mid-run`: the message arrived while the agent was working and went into the running turn.
 - `exports <directory>`: where files for this thread go. It appears when `T3_BRIDGE_EXPORT_TOOL`
