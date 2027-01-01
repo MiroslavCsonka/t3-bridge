@@ -222,6 +222,43 @@ describe("BotRuntime brought into a conversation", () => {
   });
 });
 
+describe("BotRuntime voice clips", () => {
+  const voice = (transcript?: string) => ({
+    name: "Audio Clip.m4a",
+    mimeType: "audio/mp4",
+    sizeBytes: 3,
+    download: async () => Buffer.from("m4a"),
+    ...(transcript === undefined ? {} : { transcript }),
+  });
+
+  it("sends what a voice clip says as the request and names the thread after it", async () => {
+    const { runtime, dispatched, uploaded } = await setup();
+    await runtime.handleMessage({ ...direct(""), files: [voice("Create a ticket and cancel the orders")] });
+    expect(dispatched[0]!.text).toContain('new thread "Create a ticket and cancel the orders"');
+    expect(dispatched[0]!.text).toMatch(
+      /\]\n\[Transcript of "Audio Clip\.m4a"\. Speech recognition can mishear names and numbers\.\]\nCreate a ticket and cancel the orders$/,
+    );
+    expect(dispatched[0]!.text).not.toContain("(see attachments)");
+    expect(uploaded).toEqual(["Audio Clip.m4a"]);
+    await runtime.stop();
+  });
+
+  it("puts the transcript after what was typed", async () => {
+    const { runtime, dispatched } = await setup();
+    await runtime.handleMessage({ ...direct("See my note"), files: [voice("Use the first of January")] });
+    expect(dispatched[0]!.text).toMatch(/\]\nSee my note\n\n\[Transcript of "Audio Clip\.m4a"\./);
+    expect(dispatched[0]!.text).toMatch(/Use the first of January$/);
+    await runtime.stop();
+  });
+
+  it("still points at the attachments for a clip nobody transcribed", async () => {
+    const { runtime, dispatched } = await setup();
+    await runtime.handleMessage({ ...direct(""), files: [voice()] });
+    expect(dispatched[0]!.text).toMatch(/\]\n\(see attachments\)$/);
+    await runtime.stop();
+  });
+});
+
 describe("earlierText", () => {
   it("keeps the opening message and the newest replies of a long thread", () => {
     const replies = Array.from({ length: 40 }, (_, index) => ({
@@ -235,6 +272,18 @@ describe("earlierText", () => {
     expect(text).not.toContain("reply 0 ");
     expect(text).toMatch(/\(\d+ more messages not shown\)/);
     expect(text.length).toBeLessThan(7500);
+  });
+
+  it("quotes what an earlier voice clip says", () => {
+    const text = earlierText([
+      {
+        author: "Ann",
+        text: "",
+        files: [{ name: "Audio Clip.m4a", mimeType: "audio/mp4", sizeBytes: 3, download: async () => Buffer.from("m4a"), transcript: "Stock is short again" }],
+      },
+    ]);
+    expect(text).toContain('Ann [1 file attached]:\n> [Transcript of "Audio Clip.m4a". Speech recognition can mishear names and numbers.]\n> Stock is short again');
+    expect(text).not.toContain("(files only)");
   });
 });
 

@@ -44,5 +44,12 @@ export function toMrkdwn(markdown: string): string {
     .join("");
 }
 
-
-
+export function vttText(vtt: string): string {
+  return vtt
+    .replace(/^\ufeff/, "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !/^WEBVTT\b/.test(line) && !line.includes("-->") && !/^\d+$/.test(line))
+    .map((line) => line.replace(/^- /, ""))
+    .join(" ");
+}
