@@ -23,6 +23,7 @@ export interface InboundFile {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly download: () => Promise<Buffer>;
+  readonly transcript?: string;
 }
 
 export interface InboundMessage {

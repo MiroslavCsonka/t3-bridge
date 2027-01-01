@@ -40,7 +40,7 @@ import {
   type Block,
 } from "./blocks.ts";
 import { reportPreview, reportTitle } from "../../core/markdown.ts";
-import { notificationText, splitSlackMarkdown } from "./format.ts";
+import { notificationText, splitSlackMarkdown, vttText } from "./format.ts";
 import {
   buildDirectory,
   canvasMentions,
@@ -104,7 +104,13 @@ type SlackFile = {
   mimetype?: string;
   size?: number;
   url_private_download?: string;
+  subtype?: string;
+  vtt?: string;
+  transcription?: { status?: string; preview?: { content?: string; has_more?: boolean } };
 };
+
+const TRANSCRIPT_WAIT_MS = 30_000;
+const TRANSCRIPT_POLL_MS = 2_000;
 
 /** A forwarded or shared message rides along in `attachments`, with its own text and files. */
 interface SlackSharedMessage {
@@ -165,6 +171,8 @@ export class SlackAdapter implements ChatAdapter {
   private botId = "";
   private teamId = "";
   private readonly userNames = new Map<string, string>();
+  private readonly transcriptWaitMs = TRANSCRIPT_WAIT_MS;
+  private readonly transcriptPollMs = TRANSCRIPT_POLL_MS;
   /** The workspace's members by name, for turning the agent's `@Name` into a mention. */
   private directory: { readonly names: Directory; readonly at: number } | null = null;
   private readonly seenEvents = new Map<string, number>();
@@ -793,14 +801,41 @@ export class SlackAdapter implements ChatAdapter {
       }
       const url = file.url_private_download;
       if (!url) continue;
+      const transcript = await this.transcript(file);
       result.push({
         name: file.name ?? file.id,
         mimeType: file.mimetype ?? "application/octet-stream",
         sizeBytes: file.size ?? 0,
         download: () => this.downloadFile(url),
+        ...(transcript ? { transcript } : {}),
       });
     }
     return result;
+  }
+
+  private async transcript(clip: SlackFile): Promise<string | null> {
+    if (clip.subtype !== "slack_audio" && clip.subtype !== "slack_video") return null;
+    let file = clip;
+    let asked = false;
+    const deadline = Date.now() + this.transcriptWaitMs;
+    while (file.transcription?.status !== "complete") {
+      if (file.transcription?.status === "failed" || Date.now() >= deadline) return null;
+      if (asked) await sleep(this.transcriptPollMs);
+      asked = true;
+      const info = await this.web.files.info({ file: clip.id }).catch(() => null);
+      if (info?.file) file = { ...file, ...(info.file as SlackFile) };
+    }
+    const preview = file.transcription.preview;
+    if (preview?.has_more && file.vtt) {
+      const whole = await this.downloadFile(file.vtt)
+        .then((bytes) => vttText(bytes.toString("utf8")))
+        .catch((error: unknown) => {
+          this.log.warn(`[${this.name}] cannot read the transcript of ${file.name ?? file.id}`, error);
+          return "";
+        });
+      if (whole) return whole;
+    }
+    return preview?.content?.trim() || null;
   }
 
   private async userName(userId: string) {

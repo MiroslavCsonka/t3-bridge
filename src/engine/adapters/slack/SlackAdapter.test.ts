@@ -658,6 +658,100 @@ describe("SlackAdapter forwarded messages", () => {
   });
 });
 
+describe("SlackAdapter voice and video clips", () => {
+  const clip = (transcription?: object, more: object = {}) => ({
+    id: "F900",
+    name: "Audio Clip.m4a",
+    mimetype: "audio/mp4",
+    size: 1200,
+    subtype: "slack_audio",
+    url_private_download: "https://files.slack.com/F900",
+    ...(transcription ? { transcription } : {}),
+    ...more,
+  });
+  const voiceMessage = (file: object) => ({
+    type: "message",
+    subtype: "file_share",
+    channel: "D1",
+    channel_type: "im",
+    user: "U1",
+    ts: "12.1",
+    text: "",
+    files: [file],
+  });
+  const answers = (adapter: SlackAdapter, replies: object[]) => {
+    let asked = 0;
+    Object.assign(adapter as unknown as Record<string, unknown>, { transcriptPollMs: 1, transcriptWaitMs: 40 });
+    (adapter as unknown as { web: { files: { info: unknown } } }).web.files.info = async () => ({
+      file: replies[Math.min(asked++, replies.length - 1)],
+    });
+    return () => asked;
+  };
+
+  it("passes on what Slack heard in a voice clip", async () => {
+    const { adapter, inbound, onMessage } = setup();
+    answers(adapter, []);
+    await onMessage(
+      voiceMessage(clip({ status: "complete", preview: { content: "Cancel the second order. ", has_more: false } })),
+    );
+    expect(inbound[0]!.files).toHaveLength(1);
+    expect(inbound[0]!.files[0]).toMatchObject({ name: "Audio Clip.m4a", transcript: "Cancel the second order." });
+  });
+
+  it("waits for a transcript Slack is still writing", async () => {
+    const { adapter, inbound, onMessage } = setup();
+    const asked = answers(adapter, [
+      clip({ status: "processing" }),
+      clip({ status: "complete", preview: { content: "Ship it on Monday", has_more: false } }),
+    ]);
+    await onMessage(voiceMessage(clip()));
+    expect(asked()).toBe(2);
+    expect(inbound[0]!.files[0]!.transcript).toBe("Ship it on Monday");
+  });
+
+  it("reads the whole transcript when the preview is cut short", async () => {
+    const { adapter, inbound, onMessage } = setup();
+    answers(adapter, []);
+    const fetched: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      fetched.push(url);
+      return new Response("\ufeffWEBVTT \n\n00:00:01.000 --> 00:00:04.000\n- First part of it and\n\n00:00:04.000 --> 00:00:06.000\nthe rest.\n\n");
+    });
+    try {
+      await onMessage(
+        voiceMessage(
+          clip(
+            { status: "complete", preview: { content: "First part of", has_more: true } },
+            { vtt: "https://files.slack.com/files-tmb/F900/file.vtt" },
+          ),
+        ),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(fetched).toEqual(["https://files.slack.com/files-tmb/F900/file.vtt"]);
+    expect(inbound[0]!.files[0]!.transcript).toBe("First part of it and the rest.");
+  });
+
+  it("passes the clip on without a transcript when Slack never writes one", async () => {
+    const { adapter, inbound, onMessage } = setup();
+    answers(adapter, [clip({ status: "processing" })]);
+    await onMessage(voiceMessage(clip()));
+    expect(inbound[0]!.files).toHaveLength(1);
+    expect(inbound[0]!.files[0]!.transcript).toBeUndefined();
+  });
+
+  it("does not wait for a file that is not a clip", async () => {
+    const { adapter, inbound, onMessage } = setup();
+    const asked = answers(adapter, []);
+    await onMessage(
+      voiceMessage({ id: "F901", name: "notes.pdf", mimetype: "application/pdf", size: 9, url_private_download: "https://files.slack.com/F901" }),
+    );
+    expect(asked()).toBe(0);
+    expect(inbound[0]!.files[0]!.transcript).toBeUndefined();
+  });
+});
+
 describe("SlackAdapter thread context", () => {
   it("offers the thread before a mention, alerts in attachments included", async () => {
     const { inbound, onMessage } = setup();

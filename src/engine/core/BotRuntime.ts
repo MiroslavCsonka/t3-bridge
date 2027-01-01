@@ -1237,6 +1237,8 @@ export class BotRuntime {
     if (answered) return;
 
     const earlier = await this.earlierContext(message);
+    const said = [text, spokenText(message.files)].filter(Boolean).join("\n\n");
+    const subject = text || (message.files.find((file) => file.transcript)?.transcript ?? "");
     let recorded: string | null = null;
     try {
       const attachments = await this.uploadFiles({
@@ -1252,7 +1254,7 @@ export class BotRuntime {
         conversation,
       };
       this.scheduleSave();
-      const title = this.threadTitle(message, conversation, text, earlier.opening);
+      const title = this.threadTitle(message, conversation, subject, earlier.opening);
       const target = threadId === null || message.watched === true ? null : this.steerTarget(conversation);
       const prefix = `[${[
         this.options.platformLabel,
@@ -1281,11 +1283,11 @@ export class BotRuntime {
       // Recorded before dispatching: the run's first events can arrive before dispatch returns.
       recorded = messageId;
       this.recordActivity(
-        newActivity({ id: messageId, user: message.userName, text, files: message.files.length }),
+        newActivity({ id: messageId, user: message.userName, text: subject, files: message.files.length }),
       );
-      const body = `${prefix}${earlier.text}${text.length > 0 ? text : "(see attachments)"}`;
+      const body = `${prefix}${earlier.text}${said.length > 0 ? said : "(see attachments)"}`;
       if (threadId === null && opening === null) {
-        await this.openThread(requestTitle(earlier.opening ?? text), { messageId, text: body, attachments });
+        await this.openThread(requestTitle(earlier.opening ?? subject), { messageId, text: body, attachments });
       } else {
         threadId ??= await opening!;
         const thread = ThreadId.make(threadId);
@@ -1640,6 +1642,16 @@ async function readLocalFile(path: string): Promise<{ bytes: Buffer; mimeType: s
   return { bytes: await FS.readFile(path), mimeType };
 }
 
+export function spokenText(files: ReadonlyArray<InboundFile>): string {
+  return files
+    .filter((file) => file.transcript)
+    .map(
+      (file) =>
+        `[Transcript of "${file.name}". Speech recognition can mishear names and numbers.]\n${file.transcript}`,
+    )
+    .join("\n\n");
+}
+
 /**
  * Earlier messages quoted for the agent, newest kept when they run long. The opening message
  * (an alert, the question) is always kept, since it is what the thread is about.
@@ -1647,7 +1659,9 @@ async function readLocalFile(path: string): Promise<{ bytes: Buffer; mimeType: s
 export function earlierText(messages: ReadonlyArray<EarlierMessage>): string {
   const quote = (earlier: EarlierMessage) => {
     const files = earlier.files.length;
-    const body = earlier.text.trim() || (files > 0 ? "(files only)" : "(no text)");
+    const body =
+      [earlier.text.trim(), spokenText(earlier.files)].filter(Boolean).join("\n") ||
+      (files > 0 ? "(files only)" : "(no text)");
     const note = files > 0 ? ` [${files} file${files === 1 ? "" : "s"} attached]` : "";
     return [`${earlier.author}${note}:`, ...body.split("\n").map((line) => `> ${line}`)].join("\n");
   };
