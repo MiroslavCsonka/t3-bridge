@@ -20,6 +20,12 @@ describe("vttText", () => {
     expect(vttText(vtt)).toBe("Create a ticket for this and then cancel the orders one by one.");
   });
 
+  it("keeps a cue that holds only a number and drops cue names and notes", () => {
+    const vtt =
+      "WEBVTT\n\nNOTE made by a recogniser\n\n1\n00:00:01.000 --> 00:00:02.000\nThe order number is\n\n2\n00:00:02.000 --> 00:00:03.000\n12345\n\nlast\n00:00:03.000 --> 00:00:04.000 align:start\nPlease cancel it.\n";
+    expect(vttText(vtt)).toBe("The order number is 12345 Please cancel it.");
+  });
+
   it("is empty for a transcript without speech", () => {
     expect(vttText("WEBVTT\n\n")).toBe("");
   });

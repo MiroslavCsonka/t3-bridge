@@ -45,11 +45,12 @@ export function toMrkdwn(markdown: string): string {
 }
 
 export function vttText(vtt: string): string {
-  return vtt
-    .replace(/^\ufeff/, "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line !== "" && !/^WEBVTT\b/.test(line) && !line.includes("-->") && !/^\d+$/.test(line))
-    .map((line) => line.replace(/^- /, ""))
-    .join(" ");
+  const spoken: string[] = [];
+  let inCue = false;
+  for (const line of vtt.split(/\r?\n/).map((raw) => raw.trim())) {
+    if (line === "") inCue = false;
+    else if (line.includes("-->")) inCue = true;
+    else if (inCue) spoken.push(line.replace(/^- /, ""));
+  }
+  return spoken.join(" ");
 }
